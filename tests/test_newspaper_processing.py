@@ -9,6 +9,20 @@ from chronicle_app.services.newspaper_processing import recover_source_attributi
 
 
 class NewspaperProcessingTest(unittest.TestCase):
+    def test_long_newspaper_save_keeps_advertisement_index_shipping_rows_and_captions(self):
+        raw = ('<main><div class="columns"><h2>Index to Advertisements</h2>'
+               '<table><tr><th scope="col">Category</th><th scope="col">Page</th></tr>'
+               '<tr><td>Auctions</td><td>2</td></tr></table>'
+               '<h2>Shipping</h2><table><tr><td>Westralia</td><td>No. 10</td></tr></table>'
+               '<figure><figcaption>To Perth by Air. Fare £18.</figcaption></figure></div></main>')
+        for fmt in ('html', 'epub'):
+            cleaned = apply_newspaper_html_safety_fallback(raw, fmt, 'newspaper', max_chars=30)
+            with self.subTest(fmt=fmt):
+                self.assertEqual(cleaned.count('<table>'), 2)
+                self.assertIn('<td>Auctions</td><td>2</td>', cleaned)
+                self.assertIn('<td>Westralia</td><td>No. 10</td>', cleaned)
+                self.assertIn('<figcaption>To Perth by Air. Fare £18.</figcaption>', cleaned)
+
     def test_safety_notice_is_format_specific(self):
         self.assertIn("Newspaper Safety Fallback", build_newspaper_safety_notice("html"))
         self.assertTrue(build_newspaper_safety_notice("txt").startswith("[Note:"))

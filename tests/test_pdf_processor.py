@@ -13,6 +13,31 @@ from chronicle_app.services.runtime_policies import DEFAULT_CLAUDE_MODEL
 
 
 class PdfProcessorTest(unittest.TestCase):
+    def test_legal_footer_uses_printed_metadata_and_keeps_existing_text(self):
+        from chronicle_app.services.pdf_page_boundaries import append_legal_publication_footer, extract_legal_publication_footer
+        from types import SimpleNamespace
+
+        class Page:
+            rect = SimpleNamespace(x0=0, y0=0, x1=600, y1=800, height=800)
+
+            def get_text(self, kind, *, clip):
+                self.clip = clip
+                return 'Example Act 2026\n271\nCompilation No. 123\nCompilation date: 04/05/2026\nAuthorised Version C2026C00123 registered 05/05/2026\n'
+
+        source = Page()
+        lines = extract_legal_publication_footer(source)
+        self.assertEqual(source.clip[1], 600)
+        content = '<p>Clause text.</p><footer><p>Compilation No. 123</p></footer>'
+        result = append_legal_publication_footer(content, lines, fmt='html')
+        self.assertEqual(result.count('Compilation No. 123'), 1)
+        self.assertIn('Example Act 2026', result)
+        self.assertIn('Compilation date: 04/05/2026', result)
+        self.assertIn('Authorised Version C2026C00123 registered 05/05/2026', result)
+        self.assertNotIn('271', result)
+        self.assertEqual(append_legal_publication_footer(result, lines, fmt='html'), result)
+        self.assertEqual(append_legal_publication_footer('', lines, fmt='html'), '')
+        self.assertEqual(append_legal_publication_footer('Clause text.', lines, fmt='csv'), 'Clause text.')
+
     def test_comic_pdf_preserves_selected_page_order_progress_and_cleans_rendered_files(self):
         memory, progress, paths = [], [], []
         reader = types.SimpleNamespace(pages=[object() for _ in range(4)])
@@ -50,6 +75,9 @@ class PdfProcessorTest(unittest.TestCase):
 
             def extract_text(self):
                 return self._text
+
+            def extract_legal_publication_footer(self):
+                return ('Authorised Version C2026C00123 registered 05/05/2026',)
 
         class FakeReader:
             def __init__(self, _path):
@@ -144,6 +172,7 @@ class PdfProcessorTest(unittest.TestCase):
         self.assertFalse(any("[PDF Fast Path]" in line for line in logs))
         self.assertTrue(cache_calls[0][0].startswith("pdf-upload:0:1:"))
         self.assertIn("deep legal output from gemini-2.5-pro", emitted[0])
+        self.assertIn("<footer><p>Authorised Version C2026C00123 registered 05/05/2026</p></footer>", emitted[0])
         self.assertEqual(progress[-1], (1, 1, 1))
 
     def test_process_pdf_uses_text_fast_path_for_text_backed_script_pages(self):
@@ -1243,8 +1272,8 @@ class PdfProcessorTest(unittest.TestCase):
         self.assertEqual(calls[0]["config"]["http_options"]["timeout"], 300_000)
         self.assertEqual(calls[0]["contents"][0]["parts"][0]["inlineData"]["mimeType"], "image/png")
         self.assertEqual(len(uploads), 0)
-        self.assertEqual(len(emitted), 2)
-        self.assertIn("Pro newspaper result", emitted[0])
+        self.assertEqual(len(emitted), 1)
+        self.assertEqual(emitted[0].count("Pro newspaper result"), 2)
         self.assertNotIn("strip 1", "".join(emitted).lower())
         self.assertNotIn("Source page", "".join(emitted))
         self.assertTrue(any("[Gemini Image] Requesting dense newspaper strip 2/2" in line for line in logs))
@@ -1314,7 +1343,7 @@ class PdfProcessorTest(unittest.TestCase):
                 if mem is not None:
                     mem.append(text)
                 return text
-            text = "strip-two " + ("dense OCR text " * 12) + "\n"
+            text = "strip-two " + ("dense OCR text " * 12) + "\n<section><h3>Index to Advertisements</h3></section>"
             if mem is not None:
                 mem.append(text)
             return text
@@ -1326,7 +1355,7 @@ class PdfProcessorTest(unittest.TestCase):
             original_fitz = pdf_processor_module.fitz
             pdf_processor_module.fitz = FakeFitz
             try:
-                process_pdf(
+                result = process_pdf(
                     client=Client(),
                     path=pdf_path,
                     out="out.html",
@@ -1368,6 +1397,8 @@ class PdfProcessorTest(unittest.TestCase):
         self.assertIn("<h2>Page 1</h2>", joined)
         self.assertIn(("strip-one " + ("dense OCR text " * 12)).strip(), joined)
         self.assertIn(("strip-two " + ("dense OCR text " * 12)).strip(), joined)
+        self.assertEqual(result['coverage_review_pages'], {'advertisement or listings heading has no entries': [1]})
+        self.assertEqual(len(emitted), 1)
         self.assertTrue(any("strips in parallel" in line for line in logs))
 
     def test_process_pdf_does_not_use_trove_article_ocr_by_default(self):
@@ -2038,7 +2069,8 @@ class PdfProcessorTest(unittest.TestCase):
                 pdf_processor_module.fitz = original_fitz
 
         self.assertEqual([call["model"] for call in calls], ["gemini-2.5-pro"] * 2)
-        self.assertEqual(len(emitted), 2)
+        self.assertEqual(len(emitted), 1)
+        self.assertGreaterEqual(emitted[0].count("Body text from dense strip."), 16)
         self.assertTrue(any("directly to gemini-2.5-pro image strips" in line for line in logs))
 
     def test_process_pdf_dense_newspaper_strip_failure_uses_local_text_layer_without_recovery_storm(self):

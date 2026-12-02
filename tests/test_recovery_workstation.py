@@ -21,6 +21,22 @@ class _FixedTime:
 
 
 class RecoveryWorkstationTest(unittest.TestCase):
+    def test_listing_warning_links_to_the_physical_source_page(self):
+        from chronicle_app.services.output_quality import NEWSPAPER_LISTINGS_WARNING
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            source = Path(tmpdir) / 'source.pdf'
+            source.write_bytes(b'disposable PDF fixture')
+            output = Path(tmpdir) / 'reading.html'
+            output.write_text('<section><h2>Index to Advertisements</h2></section>', encoding='utf-8')
+            artifacts = write_recovery_workstation_artifacts(
+                source_path=str(source), output_path=str(output), fmt='html',
+                job_cfg={'doc_profile': 'newspaper', 'coverage_review_pages': {NEWSPAPER_LISTINGS_WARNING: [7]}},
+            )
+            self.assertEqual(artifacts['qa_report']['warnings'].count(NEWSPAPER_LISTINGS_WARNING), 1)
+            workbench = Path(artifacts['review_workbench_path']).read_text(encoding='utf-8')
+            self.assertIn('href="source.pdf#page=7">Open source page 7</a>', workbench)
+
     def test_workstation_plan_covers_all_capability_areas(self):
         plan = build_workstation_plan(
             path="/tmp/source.pdf",

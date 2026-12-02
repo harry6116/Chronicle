@@ -18,6 +18,19 @@ from tools.audit_handwriting_outputs import audit_file
 
 
 class OutputRegressionTest(unittest.TestCase):
+    def test_legal_publication_title_survives_in_footer_but_not_as_running_furniture(self):
+        from chronicle_core import normalize_streamed_html_document
+
+        html = ('<html><head><title>Example Act</title></head><body><main>'
+                '<p>Example Act 2026</p><h2>2 Commencement</h2><p>Clause body.</p>'
+                '<footer><p>Example Act 2026</p><p>Compilation No. 123</p>'
+                '<p>Authorised Version C2026C00123 registered 05/05/2026</p></footer>'
+                '</main></body></html>')
+        result = normalize_streamed_html_document(html, preserve_page_headings=False)
+        self.assertEqual(result.count('Example Act 2026'), 1)
+        self.assertIn('<footer><p>Example Act 2026</p>', result)
+        self.assertIn('Compilation No. 123', result)
+
     def test_html_sanitizer_strips_wrapping_fence_markers(self):
         raw = "```html\n<h2>Title</h2>\n<p>Body</p>\n```"
 
@@ -193,6 +206,7 @@ Real document text."""
 
         cleaned = sanitize_model_output(raw, "html")
 
+        self.assertIn('aria-label="Broken image"', cleaned)
         self.assertNotIn("IMAGE_PLACEHOLDER", cleaned)
         self.assertNotIn("IMAGE_PLACEHOLDER_1", cleaned)
         self.assertNotIn("IMAGE_URL", cleaned)

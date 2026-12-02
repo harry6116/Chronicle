@@ -1,7 +1,10 @@
 import os
+import subprocess
+import sys
 import tempfile
 import types
 import unittest
+import zipfile
 
 from chronicle_app.services.exporters import (
     dispatch_save,
@@ -202,6 +205,44 @@ class ExportersTest(unittest.TestCase):
         self.assertEqual(html_items[0].title, "One")
         self.assertEqual(html_items[1].title, "Two")
 
+    def test_epub_preserves_table_captions_and_links_across_chapters(self):
+        from lxml import etree
+
+        content = (
+            '<main><section id="article"><h2>Article</h2>'
+            '<p><a href="#notes">See notes</a></p>'
+            '<table><caption>Arrivals</caption><tr><td>Canberra</td></tr></table></section>'
+            '<section id="notes"><h2>Notes</h2><p id="source">Harbour register</p>'
+            '<p><a href="#article">Back to article</a></p></section></main>'
+        )
+        with tempfile.TemporaryDirectory() as tmpdir:
+            path = os.path.join(tmpdir, "book.epub")
+            result = subprocess.run(
+                [sys.executable, "-c",
+                 "import sys; from ebooklib import epub; "
+                 "from chronicle_core import sanitize_model_output; "
+                 "from chronicle_app.services.exporters import save_epub; "
+                 "save_epub(sys.argv[1], 'Shipping news', "
+                 "sanitize_model_output(sys.argv[2], 'epub'), epub_module=epub)",
+                 path, content],
+                capture_output=True, text=True, timeout=20,
+            )
+            if "No module named 'ebooklib'" in result.stderr:
+                self.skipTest("EbookLib is required for EPUB export")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with zipfile.ZipFile(path) as book:
+                chapters = sorted(name for name in book.namelist() if "/chap_" in name)
+                self.assertEqual(len(chapters), 2)
+                first, second = (etree.fromstring(book.read(name)) for name in chapters)
+
+        namespace = {"x": "http://www.w3.org/1999/xhtml"}
+        self.assertEqual(first.xpath("string(.//x:caption)", namespaces=namespace), "Arrivals")
+        self.assertEqual(first.xpath("string(.//x:td)", namespaces=namespace), "Canberra")
+        self.assertEqual(first.xpath("string(.//x:a/@href)", namespaces=namespace), "chap_2.xhtml#notes")
+        self.assertEqual(second.xpath("string(.//x:a/@href)", namespaces=namespace), "chap_1.xhtml#article")
+        self.assertTrue(first.xpath(".//*[@id='article']"))
+        self.assertTrue(second.xpath(".//*[@id='notes']"))
+
     def test_dispatch_save_writes_json_and_csv_formats(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             json_path = os.path.join(tmpdir, "out.json")
@@ -279,6 +320,43 @@ class ExportersTest(unittest.TestCase):
             with open(txt_path, "r", encoding="utf-8") as fh:
                 content = fh.read()
             self.assertEqual(content, raw)
+
+    def test_cleanup_detects_a_small_table_row_or_caption_loss(self):
+        body = '<p>Most of the article survives unchanged.</p>' * 30
+        table = '<table><tr><th>Destination</th><th>Fare</th></tr><tr><td>Perth</td><td>£18</td></tr></table>'
+        figure = '<figure><img alt="Aircraft over the coast"><figcaption>Perth air service.</figcaption></figure>'
+        footer = '<footer>Authorised Version C2025C00041</footer>'
+        original = body + table + figure + footer
+        self.assertTrue(should_reject_transformed_content(original, original.replace('<td>£18</td>', '<td></td>'), fmt='html'))
+        self.assertTrue(should_reject_transformed_content(original, original.replace(figure, ''), fmt='epub'))
+        self.assertTrue(should_reject_transformed_content(original, original.replace(footer, ''), fmt='html'))
+        self.assertFalse(should_reject_transformed_content(original, original.replace('><tr>', '>\n<tr>'), fmt='html'))
+
+    def test_cleanup_detects_small_losses_in_every_output_format(self):
+        cases = {
+            "html": ("<p>Keep this.</p><p>Return by Friday.</p>", "<p>Keep this.</p>"),
+            "epub": ("<p>Keep this.</p><p>Return by Friday.</p>", "<p>Keep this.</p>"),
+            "docx": ("## Report\nKeep this.\nReturn by Friday.", "## Report\nKeep this."),
+            "pdf": ("<p>Keep this.</p><p>Return by Friday.</p>", "<p>Keep this.</p>"),
+            "md": ("## Report\nKeep this.\nReturn by Friday.", "## Report\nKeep this."),
+            "txt": ("Keep this.\nReturn by Friday.", "Keep this."),
+            "csv": ("Name,Amount\nRae,7\nKai,9", "Name,Amount\nRae,7"),
+            "json": ('{"paid": false, "due": 0}', '{"paid": false}'),
+        }
+        for fmt, (original, shortened) in cases.items():
+            with self.subTest(fmt=fmt):
+                self.assertTrue(should_reject_transformed_content(original, shortened, fmt=fmt))
+
+    def test_cleanup_allows_formatting_and_additions_without_loss(self):
+        cases = {
+            "html": ("<p>First &amp; last.</p>", "<section><p>First &amp; last.</p><p>Added.</p></section>"),
+            "md": ("**Text.**", "Text."),
+            "csv": ('Name,Amount\nRae,7', '"Name","Amount"\r\n"Rae",7'),
+            "json": ('{"paid":false,"due":0}', '{\n"due":0, "paid":false\n}'),
+        }
+        for fmt, (original, changed) in cases.items():
+            with self.subTest(fmt=fmt):
+                self.assertFalse(should_reject_transformed_content(original, changed, fmt=fmt))
 
     def test_should_reject_transformed_content_flags_large_visible_text_drop(self):
         raw = ("alpha beta gamma delta\n" * 4000).strip()

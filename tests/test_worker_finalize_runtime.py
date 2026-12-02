@@ -2,6 +2,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from chronicle_app.services.worker_finalize_runtime import (
     _promote_temp_output,
@@ -560,6 +561,25 @@ class WorkerFinalizeRuntimeTest(unittest.TestCase):
         self.assertIn('Protected folder rule', logs[0])
 
 
+    def test_newspaper_with_empty_index_retains_original_after_finalization(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / 'source.pdf'
+            output = Path(directory) / 'out.html'
+            source.write_bytes(b'disposable PDF fixture')
+            logs = []
+            with patch('chronicle_app.services.worker_finalize_runtime.finalize_single_output', return_value=str(output)):
+                for entries, should_retain in (('', True), ('<ul><li>Shipping, page 8</li></ul>', False)):
+                    output.write_text(f'<section><h2>Index to Advertisements</h2>{entries}</section>', encoding='utf-8')
+                    finalize_job_success(
+                        merge_mode=False, job_cfg={'doc_profile': 'newspaper'}, temp_path=None, memory=[], base='out',
+                        file_obj=None, fmt='html', output_path=str(output), source_path=str(source), file_name='source.pdf',
+                        ext='.pdf', current_file_page_total=1, memory_telemetry=False, delete_source_on_success=True,
+                        dispatch_save_fn=None, write_footer_fn=None, cleanup_output_text_fn=None,
+                        is_protected_path_fn=lambda _: False, set_queue_status_fn=lambda _: None, log_cb=logs.append,
+                        get_peak_rss_mb_fn=lambda: 0, receipt_writer_fn=None,
+                    )
+                    self.assertEqual(source.exists(), should_retain)
+
     def test_finalize_job_success_updates_status_and_logs(self):
         logs = []
         statuses = []
@@ -666,6 +686,14 @@ class WorkerFinalizeRuntimeTest(unittest.TestCase):
 
         self.assertTrue(reject)
         self.assertGreater(stats['raw_visible_chars'], stats['cleaned_visible_chars'])
+
+    def test_should_reject_cleaned_output_protects_notes_and_advertisement_rows(self):
+        body = '<p>Body.</p>' * 100
+        original = body + '<aside role="doc-footnote">Original footnote.</aside>' + '<table><tr><td>Auctions</td><td>2</td></tr></table>'
+        changed = original.replace('Original footnote.', '').replace('<td>2</td>', '<td>7</td>')
+        reject, stats = should_reject_cleaned_output(original, changed, fmt='html')
+        self.assertTrue(reject)
+        self.assertEqual(stats['protected_content_changed'], True)
 
     def test_finalize_worker_completion_and_session(self):
         logs = []

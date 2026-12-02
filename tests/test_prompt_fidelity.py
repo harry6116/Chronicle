@@ -12,6 +12,16 @@ def prompt(profile, fmt='html', **settings):
 
 
 class PromptFidelityTests(unittest.TestCase):
+    def test_publication_footers_and_advertisement_entries_are_source_content(self):
+        for profile in ('legal', 'newspaper', 'modern_newspaper', 'magazine'):
+            with self.subTest(profile=profile):
+                text = prompt(profile)
+                self.assertIn('Preserve readable publication footers', text)
+                self.assertNotIn('ABSOLUTE JUNK SUPPRESSION', text)
+        for profile in ('newspaper', 'modern_newspaper'):
+            self.assertIn('every readable advertisement and index entry', prompt(profile))
+        self.assertIn('registration identifiers', prompt('legal'))
+
     def test_all_profiles_prioritize_source_evidence_over_throughput_and_contextual_repairs(self):
         for profile in PROFILE_PRESETS:
             with self.subTest(profile=profile):

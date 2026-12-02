@@ -2,6 +2,12 @@
 
 This history describes changes users may notice. The desktop app release series began at 1.0.0 in April 2026. Earlier version numbers below belong to the original project and follow a different sequence.
 
+## [2.0.1]
+
+- Protect extracted text, table rows, captions, footnotes, and source links during optional cleanup and saving across document types.
+- Keep EPUB links working across chapter breaks.
+- Recover easily missed advertisement indexes and shipping columns on dense newspaper pages and retain the original when review is needed.
+
 ## [2.0.0] - 2026-11-25
 
 - Store API keys in macOS Keychain or Windows Credential Manager after a confirmed one-time upgrade reset.

@@ -93,6 +93,7 @@ chronicle_app/services/local_provider_runtime.py
 chronicle_app/services/mac_activity_runtime.py
 chronicle_app/services/model_discovery.py
 chronicle_app/services/newspaper_processing.py
+chronicle_app/services/newspaper_recovery.py
 chronicle_app/services/nla_newspaper.py
 chronicle_app/services/offline_prompting.py
 chronicle_app/services/ordering_runtime.py

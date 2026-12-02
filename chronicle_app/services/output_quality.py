@@ -1,4 +1,60 @@
+import html
 import re
+
+
+NEWSPAPER_LISTINGS_WARNING = "advertisement or listings heading has no entries"
+NEWSPAPER_UNREADABLE_BLOCK_WARNING = "newspaper text was replaced with a bulk unreadable marker"
+COMIC_PANEL_ORDER_WARNING = "comic panel numbering skips or repeats a panel"
+COVERAGE_WARNINGS = (NEWSPAPER_LISTINGS_WARNING, NEWSPAPER_UNREADABLE_BLOCK_WARNING, COMIC_PANEL_ORDER_WARNING)
+NEWSPAPER_PROFILES = {"newspaper", "modern_newspaper"}
+_NEWSPAPER_LISTINGS_HEADING = re.compile(
+    r"(?:index\s+(?:to|of)\s+advertisements|advertisements(?:\s+index)?|classified(?:\s+advertisements|s)|public notices)",
+    re.IGNORECASE,
+)
+
+
+def has_empty_newspaper_listings(content):
+    headings = list(re.finditer(r"<h([1-6])\b[^>]*>(.*?)</h\1\s*>", content, re.IGNORECASE | re.DOTALL))
+    for index, heading in enumerate(headings):
+        title = html.unescape(re.sub(r"<[^>]+>", "", heading[2])).strip().rstrip(".:").rstrip()
+        if not _NEWSPAPER_LISTINGS_HEADING.fullmatch(title):
+            continue
+        end = headings[index + 1].start() if index + 1 < len(headings) else len(content)
+        body, *closing = re.split(r"</(?:section|article|aside|main)\s*>", content[heading.end():end], maxsplit=1, flags=re.IGNORECASE)
+        body = re.sub(r"<!--.*?-->|<[^>]+>", "", body, flags=re.DOTALL)
+        has_subheading = not closing and index + 1 < len(headings) and headings[index + 1][1] > heading[1]
+        if not has_subheading and not html.unescape(body).strip():
+            return True
+    return False
+
+
+def newspaper_coverage_warnings(content, *, fmt):
+    warnings = []
+    text = str(content or "")
+    if fmt in {"html", "epub"}:
+        if has_empty_newspaper_listings(text):
+            warnings.append(NEWSPAPER_LISTINGS_WARNING)
+        text = html.unescape(re.sub(r"<[^>]+>", "", text))
+    if re.search(
+        r"\[(?:illegible|unreadable|unclear)\b[^\]]{0,140}?"
+        r"(?:\b(?:entire|whole)\s+(?:block|section|column|table)\b|\b(?:[2-9]|[1-9]\d+)\s+(?:words|lines|entries|rows)\b)[^\]]*\]",
+        text, flags=re.IGNORECASE,
+    ):
+        warnings.append(NEWSPAPER_UNREADABLE_BLOCK_WARNING)
+    return warnings
+
+
+def page_coverage_warnings(content, *, fmt, doc_profile):
+    if doc_profile in NEWSPAPER_PROFILES:
+        return newspaper_coverage_warnings(content, fmt=fmt)
+    if doc_profile == "comic" and fmt in {"html", "epub"}:
+        panels = [int(value) for value in re.findall(
+            r"<h[1-6]\b[^>]*>\s*Panel\s+(\d{1,4})(?=\s|[:.\-–—]|<)",
+            str(content or ""), flags=re.IGNORECASE,
+        )]
+        if any(current != 1 and current != previous + 1 for previous, current in zip([0] + panels, panels)):
+            return [COMIC_PANEL_ORDER_WARNING]
+    return []
 
 
 def _count(pattern, text, flags=re.IGNORECASE):
@@ -9,7 +65,7 @@ def analyze_output_quality(content, *, fmt, doc_profile="standard"):
     text = str(content or "")
     fmt = str(fmt or "").lower()
     profile = str(doc_profile or "standard").lower()
-    warnings = []
+    warnings = page_coverage_warnings(text, fmt=fmt, doc_profile=profile)
 
     if fmt in {"html", "epub"}:
         if _count(r"<h[1-6][^>]*>\s*</h[1-6]>", text):

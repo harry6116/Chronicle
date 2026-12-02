@@ -4,6 +4,7 @@ import io
 import os
 import re
 from urllib.parse import quote
+from chronicle_app.services.exporters import protected_html_content_changed, strip_export_fence
 from chronicle_app.services.text_transforms import add_reading_aid, transform_reading_text
 
 from chronicle_app.services.book_cleanup import _apply_book_plain_text_cleanup
@@ -225,7 +226,8 @@ def get_newspaper_profile_rules(format_type):
         "- Layout Flattening: Ignore visual snaking around advertisements; keep each article or notice as one clean linear block.\n"
         "- Article Boundaries: Preserve separate headlines, subheads, bylines, datelines, and article breaks. Do not merge adjacent briefs or unrelated notices.\n"
         "- Continuations: Join a continued article only when the continuation marker is visible (for example 'Continued on page 4'). Otherwise keep fragments separate and label the uncertainty.\n"
-        "- Advertisements and classifieds: Transcribe them as their own blocks when readable, but never interleave their text into nearby news stories.\n"
+        "- Advertisements and classifieds: Transcribe every readable advertisement and index entry, including small print and repeated listings, but never interleave their text into nearby news stories. Under an index heading, retain each entry with its printed page reference. Mark unreadable spans in place.\n"
+        "- Before ending the page, check each column through its bottom edge, including corner advertisements, index entries, captions, and the publication footer. A heading alone does not cover a region with printed entries.\n"
         f"- Dense Grids: {table_rule}\n"
         "- HTML Simplicity: Do not rebuild the page as a visual grid, newspaper facsimile, or manually styled layout. Use plain semantic blocks only (for example `<article>`, `<section>`, `<h1>`-`<h3>`, `<p>`, `<figure>`, `<figcaption>`, `<table>`).\n"
         "- No Full-Document Wrappers: Do not emit `<!DOCTYPE html>`, `<html>`, `<head>`, `<body>`, `<main>`, inline CSS, or absolute/flex/grid positioning inside the article content.\n"
@@ -251,7 +253,7 @@ def get_modern_newspaper_profile_rules(format_type):
         "- Reading Order: Follow modern news hierarchy first, then columns within each story. Do not read straight across unrelated article cards, sidebars, ad blocks, or teaser modules.\n"
         "- Continuations and Jumps: Preserve visible `continued from`, `continued on`, jump-line, page-reference, and web-link cues. Join continuations only when the source explicitly marks the relationship.\n"
         "- Digital Furniture: Preserve meaningful publication metadata, issue/date/section labels, captions, correction notes, and source URLs. Suppress repeated navigation chrome, subscription prompts, sharing widgets, and template boilerplate when they are not document content.\n"
-        "- Advertisements and Sponsored Content: Keep advertisements, sponsored posts, advertorial labels, and public notices as distinct sections when readable. Never interleave them into nearby reporting.\n"
+        "- Advertisements and Sponsored Content: Transcribe every readable advertisement and index entry, including the small print, printed page references, and bottom-of-page notices. Keep each block distinct from nearby reporting. Mark unreadable spans in place.\n"
         f"- Data Panels: {table_rule}\n"
         "- Photo Packages: Keep captions, credits, and cutlines attached to the nearest image. Describe meaningful news photos when image descriptions are enabled.\n"
         "- Modern Typography: Preserve contemporary punctuation, capitalization, acronyms, names, URLs, and social handles exactly unless the global punctuation toggle explicitly allows spacing-only cleanup.\n"
@@ -263,6 +265,8 @@ def get_modern_newspaper_profile_rules(format_type):
 def sanitize_model_output(text_content, format_type, doc_profile=None, preserve_original_page_numbers=False):
     if not text_content:
         return ""
+    if format_type in ("csv", "json"):
+        return strip_export_fence(text_content, format_type)
     cleaned = strip_internal_chronicle_output_labels(text_content, format_type)
     cleaned = re.sub(
         r"(?is)\bI am unable to provide a transcription because the image is completely blank\.?\b",
@@ -296,7 +300,7 @@ def sanitize_model_output(text_content, format_type, doc_profile=None, preserve_
         cleaned = re.sub(r"<style\b[^>]*>.*?</style>\s*", "", cleaned, flags=re.IGNORECASE | re.DOTALL)
         cleaned = re.sub(r"<script\b[^>]*>.*?</script>\s*", "", cleaned, flags=re.IGNORECASE | re.DOTALL)
         cleaned = re.sub(r"\sstyle=(['\"]).*?\1", "", cleaned, flags=re.IGNORECASE | re.DOTALL)
-        cleaned = re.sub(r"\s(?:id|class)=(['\"]).*?\1", "", cleaned, flags=re.IGNORECASE | re.DOTALL)
+        cleaned = re.sub(r"\sclass=(['\"]).*?\1", "", cleaned, flags=re.IGNORECASE | re.DOTALL)
 
         def _flatten_heading_breaks(match):
             level = match.group(1)
@@ -313,9 +317,11 @@ def sanitize_model_output(text_content, format_type, doc_profile=None, preserve_
             cleaned,
             flags=re.IGNORECASE | re.DOTALL,
         )
-        cleaned = _apply_html_integrity_contract(cleaned, doc_profile)
-        cleaned = _dedupe_adjacent_html_paragraph_blocks(cleaned)
-        cleaned = _strip_broken_placeholder_images_html(cleaned)
+        formatted = _apply_html_integrity_contract(cleaned, doc_profile)
+        formatted = _dedupe_adjacent_html_paragraph_blocks(formatted)
+        formatted = _strip_broken_placeholder_images_html(formatted)
+        if not protected_html_content_changed(cleaned, formatted, fmt=format_type):
+            cleaned = formatted
         cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     if format_type not in ("html", "epub"):
         cleaned = re.sub(
@@ -1742,6 +1748,17 @@ def _strip_duplicate_legal_restart_blocks_regex(body):
 def _strip_probable_page_furniture_html(body):
     if not body:
         return body
+    parts = re.split(r"(<footer\b[^>]*>.*?</footer\s*>)", body, flags=re.IGNORECASE | re.DOTALL)
+    return "".join(
+        part if index % 2 and re.search(
+            r"\b(?:compilation\s+(?:no\.?|date)|authori[sz]ed\s+version|registered\s+\d)",
+            _strip_html_tags(part), flags=re.IGNORECASE,
+        ) else _strip_probable_page_furniture_fragments(part)
+        for index, part in enumerate(parts)
+    )
+
+
+def _strip_probable_page_furniture_fragments(body):
 
     def _strip_match(match):
         text = _strip_html_tags(match.group(0))
@@ -2786,7 +2803,12 @@ def normalize_streamed_html_document(full_html, *, insert_page_navigation=True, 
         inner = re.sub(r"</main>\s*", "", inner, flags=re.IGNORECASE)
         body = body[:main_open.start()] + outer_open + inner + outer_close + body[main_closes[-1].end():]
 
-    if _should_skip_expensive_full_html_normalization(body):
+    has_newspaper_columns = (
+        '<section aria-label="Masthead"><h2>Masthead</h2>' in body
+        and '<section aria-label="Column 1"><h2>Column 1</h2>' in body
+        and '<section aria-label="Column 2"><h2>Column 2</h2>' in body
+    )
+    if has_newspaper_columns or _should_skip_expensive_full_html_normalization(body):
         body = inject_single_page_boundary_from_metadata(body)
         if not preserve_page_headings:
             body = _strip_page_boundary_headings_html(body)

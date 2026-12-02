@@ -7,6 +7,18 @@ from chronicle_app.services.runtime_policies import GEMINI_FAST_MODEL, GEMINI_RE
 
 
 class FlashArgonRoutingTests(unittest.TestCase):
+    def test_empty_newspaper_index_retries_and_selects_the_populated_section(self):
+        from chronicle_app.services.page_engine_routing import read_adaptive_page
+
+        def read(model):
+            entries = '<ul><li>Shipping, page 8</li></ul>' if model == GEMINI_REASONING_MODEL else ''
+            return f'<section><h2>Index to Advertisements</h2>{entries}</section><p>Rest of the page.</p>'
+
+        result = read_adaptive_page(read, fmt='html', doc_profile='newspaper', log_cb=lambda _: None)
+        self.assertEqual(result.model, GEMINI_REASONING_MODEL)
+        self.assertIn('Shipping, page 8', result.text)
+        self.assertFalse(result.needs_review)
+
     def test_separate_mode_selects_flash_and_argon_without_changing_existing_automatic(self):
         from chronicle_app.services.runtime_policies import FLASH_ARGON_MODE
         from chronicle_app.services.adaptive_engine_routing import select_execution_model_for_job

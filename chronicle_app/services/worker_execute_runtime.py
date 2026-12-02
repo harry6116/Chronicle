@@ -188,7 +188,10 @@ def dispatch_processing_for_job(
             page_memory = []
             process_img_fn(client, path, temp_path, fmt, prompt, request_model, None, page_memory, processing_log, pause_cb=pause_cb)
             return ''.join(str(part) for part in page_memory)
-        result = read_adaptive_page(read_image, fmt=fmt, log_cb=processing_log, pause_cb=pause_cb)
+        result = read_adaptive_page(
+            read_image, fmt=fmt, log_cb=processing_log, pause_cb=pause_cb,
+            doc_profile=job_cfg.get("doc_profile", "standard"),
+        )
         if pause_cb:
             pause_cb()
         if file_obj is not None:
@@ -366,6 +369,8 @@ def process_job_content(
     )
     if isinstance(processing_result, dict) and 'automatic_review_pages' in processing_result:
         cfg['automatic_review_pages'] = list(processing_result['automatic_review_pages'])
+    if isinstance(processing_result, dict) and 'coverage_review_pages' in processing_result:
+        cfg['coverage_review_pages'] = dict(processing_result['coverage_review_pages'])
     if isinstance(processing_result, dict) and "article_source_pages" in processing_result:
         cfg["article_source_pages"] = processing_result["article_source_pages"]
     if memory is not None and hasattr(memory, "read_text_since") and start_mem_checkpoint is not None:

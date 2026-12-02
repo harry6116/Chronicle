@@ -118,17 +118,17 @@ def _convert_markdown_headings_inside_html(text: str) -> str:
 def _strip_broken_placeholder_images_html(text: str) -> str:
     if not text:
         return ""
-    cleaned = text
+    def replace_placeholder(match):
+        alt = re.search(r"""\s+alt\s*=\s*(["'])(.*?)\1""", match.group(), flags=re.IGNORECASE)
+        if not alt or not alt.group(2).strip():
+            return ""
+        description = html.escape(html.unescape(alt.group(2).strip()))
+        return f'<span role="img" aria-label="{description}">{description}</span>'
+
     cleaned = re.sub(
-        r'<img\b([^>]*?)\s+src=(["\'])(?:IMAGE_PLACEHOLDER(?:_\d+)?|IMAGE_URL(?:_\d+)?|)\2([^>]*)/?>',
-        "",
-        cleaned,
-        flags=re.IGNORECASE,
-    )
-    cleaned = re.sub(
-        r'<img\b([^>]*?)\s+src=(["\'])\s*\2([^>]*)/?>',
-        "",
-        cleaned,
+        r"""<img\b[^>]*?\s+src\s*=\s*(["'])(?:IMAGE_PLACEHOLDER(?:_\d+)?|IMAGE_URL(?:_\d+)?|\s*)\1[^>]*>""",
+        replace_placeholder,
+        text,
         flags=re.IGNORECASE,
     )
     cleaned = re.sub(r"<figure>\s*</figure>", "", cleaned, flags=re.IGNORECASE | re.DOTALL)

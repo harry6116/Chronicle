@@ -62,6 +62,9 @@ from chronicle_app.services.app_files import (
     emit_launch_continuity as shared_emit_launch_continuity,
     resolve_runtime_crash_log_path as shared_resolve_runtime_crash_log_path,
 )
+from chronicle_app.services.exporters import (
+    save_epub as shared_save_epub, should_reject_transformed_content, strip_export_fence,
+)
 from chronicle_app.services.security import sanitize_log_text
 from chronicle_app.services.comic_images import append_comic_detail_views, comic_generation_config
 from chronicle_app.services.prompting import (
@@ -70,6 +73,8 @@ from chronicle_app.services.prompting import (
 )
 from chronicle_app.services.runtime_policies import get_online_engine_settings
 from chronicle_app.services.pdf_auth import authenticate_pdf_document
+from chronicle_app.services.newspaper_recovery import recover_newspaper_page, supports_newspaper_recovery
+from chronicle_app.services.pdf_page_boundaries import append_legal_publication_footer, extract_legal_publication_footer
 from chronicle_app.config import (
     PROFILE_CHOICES,
     PROFILE_PRESETS,
@@ -459,52 +464,24 @@ def append_to_docx(docx_path, text_content):
 
 def save_as_json(json_path, text_content):
     text_content = text_content.strip()
-    if text_content.startswith("```json"): text_content = text_content[7:-3].strip()
+    text_content = strip_export_fence(text_content, "json").strip()
     try: data = json.loads(text_content)
     except json.JSONDecodeError:
         data = {"chronicle_extracted_content": text_content}
     with open(json_path, 'w', encoding='utf-8') as f: json.dump(data, f, indent=4)
 
 def save_as_csv(csv_path, text_content):
-    text_content = text_content.replace("```csv", "").replace("```", "").strip()
+    text_content = strip_export_fence(text_content, "csv").strip()
     with open(csv_path, 'w', encoding='utf-8') as f: f.write(text_content)
 
 def save_as_epub(epub_path, title, text_content, lang_code='en', text_dir='ltr'):
-    book = epub.EpubBook()
-    book.set_identifier(f"chron_{int(time.time())}")
-    book.set_title(title)
-    book.set_language(lang_code)
-    
-    chapters = re.split(r'(<h[123].*?>.*?</h[123]>)', text_content, flags=re.IGNORECASE)
-    epub_chapters, current_title, current_content, chap_idx = [], title, "", 1
-    
-    for segment in chapters:
-        if segment.lower().startswith('<h1') or segment.lower().startswith('<h2') or segment.lower().startswith('<h3'):
-            if current_content.strip():
-                c = epub.EpubHtml(title=current_title, file_name=f'chap_{chap_idx}.xhtml', lang=lang_code)
-                c.content = f"<h1>{current_title}</h1><div dir=\"{text_dir}\">{current_content}</div>"
-                epub_chapters.append(c)
-                chap_idx += 1
-            current_title = re.sub(r'<[^>]+>', '', segment)
-            current_content = segment 
-        else:
-            current_content += segment
-            
-    if current_content.strip():
-        c = epub.EpubHtml(title=current_title, file_name=f'chap_{chap_idx}.xhtml', lang=lang_code)
-        c.content = f"<h1>{current_title}</h1><div dir=\"{text_dir}\">{current_content}</div>"
-        epub_chapters.append(c)
-
-    for c in epub_chapters: book.add_item(c)
-    book.spine = ['nav'] + epub_chapters
-    book.add_item(epub.EpubNcx())
-    book.add_item(epub.EpubNav())
-    epub.write_epub(epub_path, book, {})
+    shared_save_epub(epub_path, title, text_content, lang_code, text_dir, epub_module=epub)
 
 def dispatch_save(config, path, memory_list, title, clear_memory=False):
     content = "".join(memory_list)
     if not content: return
     fmt = config['format_type']
+    raw_content = content
     content = sanitize_model_output(
         content,
         fmt,
@@ -517,12 +494,17 @@ def dispatch_save(config, path, memory_list, title, clear_memory=False):
         content = apply_modern_currency(content)
     if config.get('abbrev_expansion'):
         content = apply_expanded_abbreviations(content, config.get('doc_profile'))
+    if should_reject_transformed_content(raw_content, content, fmt=fmt):
+        content = raw_content
+    prepared_content = content
     content = apply_newspaper_html_safety_fallback(content, fmt, config.get('doc_profile'))
     content = recover_newspaper_header_citation(content, fmt, config.get('doc_profile'), config.get('source_path'))
     content = recover_source_attribution_footer(content, fmt, config.get('doc_profile'), config.get('source_path'))
     content = apply_handwriting_audit_flag(content, fmt, config.get('doc_profile'))
     content = enforce_archival_heading_structure(content, fmt, config.get('doc_profile'))
-    
+    if should_reject_transformed_content(prepared_content, content, fmt=fmt):
+        content = prepared_content
+
     if fmt == 'docx': 
         append_to_docx(path, content)
         if clear_memory: memory_list.clear()
@@ -793,6 +775,10 @@ def get_pdf_chunk_pages(model_name, profile_key, total_pages, default_chunk_page
 
 def process_pdf(client, pdf_path, output_path, format_type, prompt_text, model_name, file_obj, memory_list):
     profile_key = "newspaper" if "HISTORICAL NEWSPAPER RULES" in prompt_text else None
+    legal_profile = "LEGAL & POLICY RULES:" in prompt_text
+    recover_newspaper = profile_key == "newspaper" and format_type in {"html", "epub"} and supports_newspaper_recovery(client, model_name)
+    stream_file = None if recover_newspaper else file_obj
+    stream_memory = None if recover_newspaper else memory_list
     if "MODERN NEWSPAPER / E-PAPER RULES" in prompt_text:
         profile_key = "modern_newspaper"
     allow_text_layer_fallback = os.environ.get("CHRONICLE_ALLOW_PDF_TEXT_LAYER_FALLBACK") == "1"
@@ -804,6 +790,7 @@ def process_pdf(client, pdf_path, output_path, format_type, prompt_text, model_n
         current_page = 0
 
         while current_page < total_pages:
+            generated = ""
             comic_page = "COMICS / MANGA / GRAPHIC NOVELS RULES:" in prompt_text
             if comic_page:
                 page = doc.load_page(current_page)
@@ -822,13 +809,13 @@ def process_pdf(client, pdf_path, output_path, format_type, prompt_text, model_n
                     cache_key = build_request_cache_key(
                         model_name, prompt_text, "pdf-vision", f"{current_page}:{page_fingerprint}"
                     )
-                    stream_with_cache(
+                    generated = stream_with_cache(
                         cache_key,
                         lambda: generate_with_retry(client, model_name, payload),
                         output_path,
                         format_type,
-                        file_obj=file_obj,
-                        memory_list=memory_list,
+                        file_obj=stream_file,
+                        memory_list=stream_memory,
                         profile_key=profile_key,
                     )
                 else:
@@ -849,13 +836,13 @@ def process_pdf(client, pdf_path, output_path, format_type, prompt_text, model_n
 
                         return response, _cleanup_upload
 
-                    stream_with_cache(
+                    generated = stream_with_cache(
                         cache_key,
                         _gemini_pdf_request,
                         output_path,
                         format_type,
-                        file_obj=file_obj,
-                        memory_list=memory_list,
+                        file_obj=stream_file,
+                        memory_list=stream_memory,
                         profile_key=profile_key,
                     )
             except Exception as e:
@@ -871,18 +858,32 @@ def process_pdf(client, pdf_path, output_path, format_type, prompt_text, model_n
                 cache_key = build_request_cache_key(
                     model_name, prompt_text, "pdf-text-fallback", sha256_text(fallback_text)
                 )
-                stream_with_cache(
+                generated = stream_with_cache(
                     cache_key,
                     lambda: generate_with_retry(client, model_name, payload),
                     output_path,
                     format_type,
-                    file_obj=file_obj,
-                    memory_list=memory_list,
+                    file_obj=stream_file,
+                    memory_list=stream_memory,
                     profile_key=profile_key,
                 )
             finally:
                 if os.path.exists(temp_png):
                     os.remove(temp_png)
+            if legal_profile and generated:
+                try:
+                    footer_lines = extract_legal_publication_footer(doc.load_page(current_page))
+                except (RuntimeError, ValueError):
+                    footer_lines = ()
+                page_text = generated.rstrip()
+                with_footer = append_legal_publication_footer(page_text, footer_lines, fmt=format_type)
+                if with_footer != page_text:
+                    append_generated_text(format_type, file_obj, memory_list, with_footer[len(page_text):])
+            if recover_newspaper and generated:
+                patched, _ = recover_newspaper_page(generated, client=client, page=doc.load_page(current_page),
+                                                    model=model_name, log_cb=print,
+                                                    allow_columns=total_pages == 1 and "MERGE CONTINUITY RULES:" not in prompt_text)
+                append_generated_text(format_type, file_obj, memory_list, patched)
             current_page += 1
             if current_page > 0 and current_page % 2 == 0:
                 gc.collect()

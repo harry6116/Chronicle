@@ -154,6 +154,7 @@ from chronicle_app.services.diagnostics import (
 from chronicle_app.services.recovery_workstation import build_workstation_plan
 from chronicle_app.services.recovery_workstation import format_workstation_plan_text
 from chronicle_app.services.pdf_auth import authenticate_pdf_document_with_cache, clear_cached_pdf_password
+from chronicle_app.services.pdf_page_boundaries import extract_legal_publication_footer
 from chronicle_app.services.pdf_processor import process_pdf as shared_process_pdf
 from chronicle_app.services.exporters import (
     dispatch_save as shared_dispatch_save,
@@ -340,6 +341,9 @@ class _FitzPageAdapter:
     def extract_text(self):
         return self._document.load_page(self._index).get_text("text")
 
+    def extract_legal_publication_footer(self):
+        return extract_legal_publication_footer(self._document.load_page(self._index))
+
 
 class PdfReader:
     def __init__(self, path):
@@ -459,7 +463,7 @@ if getattr(sys, 'frozen', False):
 
 # --- CONSTANTS ---
 APP_NAME = "Chronicle"
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.0.1"
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 

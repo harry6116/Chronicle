@@ -4,7 +4,7 @@ import html
 import re
 
 from chronicle_app.services.generation_completion import IncompleteGenerationError
-from chronicle_app.services.output_quality import analyze_output_quality
+from chronicle_app.services.output_quality import COVERAGE_WARNINGS, analyze_output_quality
 from chronicle_app.services.runtime_policies import GEMINI_FAST_MODEL, GEMINI_REASONING_MODEL
 
 
@@ -35,13 +35,16 @@ def _has_page_content(content, fmt):
     return bool(visible) and not re.fullmatch(r'(?:Source\s+)?Page\s+\d+', visible, re.IGNORECASE)
 
 
-def page_review_reason(content, *, fmt):
+def page_review_reason(content, *, fmt, doc_profile='standard'):
     text = str(content or '')
     if not _has_page_content(text, fmt):
         return 'no readable page content was returned'
+    quality = analyze_output_quality(text, fmt=fmt, doc_profile=doc_profile)
+    for warning in COVERAGE_WARNINGS:
+        if warning in quality['warnings']:
+            return warning
     if _UNCERTAIN.search(_visible_text(text, fmt)):
         return 'the reading contains explicitly uncertain or unreadable text'
-    quality = analyze_output_quality(text, fmt=fmt)
     if not quality['ok']:
         return 'the reading has a document-structure warning'
     return None
@@ -57,7 +60,7 @@ def _is_output_limit(error):
     return False
 
 
-def read_adaptive_page(read_fn, *, fmt, log_cb, pause_cb=None, page_label='Page'):
+def read_adaptive_page(read_fn, *, fmt, log_cb, pause_cb=None, page_label='Page', doc_profile='standard'):
     """Read one page; never carry its chosen model into the next call."""
     if pause_cb:
         pause_cb()
@@ -71,7 +74,7 @@ def read_adaptive_page(read_fn, *, fmt, log_cb, pause_cb=None, page_label='Page'
             raise
         reason = 'Flash reached its output limit'
     else:
-        reason = page_review_reason(primary, fmt=fmt)
+        reason = page_review_reason(primary, fmt=fmt, doc_profile=doc_profile)
         if reason is None:
             return AdaptivePageResult(primary, GEMINI_FAST_MODEL, False, False)
 
@@ -91,7 +94,7 @@ def read_adaptive_page(read_fn, *, fmt, log_cb, pause_cb=None, page_label='Page'
         raise
     if pause_cb:
         pause_cb()
-    retry_reason = page_review_reason(retry, fmt=fmt)
+    retry_reason = page_review_reason(retry, fmt=fmt, doc_profile=doc_profile)
     if not _has_page_content(retry, fmt):
         if not _has_page_content(primary, fmt):
             raise RuntimeError('Neither reading engine returned complete page content.')
@@ -99,6 +102,8 @@ def read_adaptive_page(read_fn, *, fmt, log_cb, pause_cb=None, page_label='Page'
         return AdaptivePageResult(primary, GEMINI_FAST_MODEL, True, True)
     if retry_reason:
         log_cb(f'[Automatic Flash/Argon] {page_label}: the Argon reading still needs review.')
+        if retry_reason in COVERAGE_WARNINGS and reason not in COVERAGE_WARNINGS and _has_page_content(primary, fmt):
+            return AdaptivePageResult(primary, GEMINI_FAST_MODEL, True, True)
     else:
         log_cb(f'[Automatic Flash/Argon] {page_label}: using the Argon reading. Check important details against the source.')
     return AdaptivePageResult(retry, GEMINI_REASONING_MODEL, True, bool(retry_reason))

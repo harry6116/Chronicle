@@ -491,6 +491,14 @@ def write_recovery_workstation_artifacts(
         qa_report['warnings'].append(warning)
         qa_report['summary'] = warning
         qa_report["warning_pages"] = {warning: [int(page) for page in review_pages]}
+    coverage_pages = (job_cfg or {}).get('coverage_review_pages') or {}
+    if coverage_pages:
+        for warning, pages in coverage_pages.items():
+            if warning not in qa_report['warnings']:
+                qa_report['warnings'].append(warning)
+            qa_report.setdefault('warning_pages', {})[warning] = [int(page) for page in pages]
+        qa_report['ok'] = False
+        qa_report['summary'] = 'Output QA flagged: ' + '; '.join(qa_report['warnings'])
     plan = build_workstation_plan(
         path=source_path,
         output_path=output_path,

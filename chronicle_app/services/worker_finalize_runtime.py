@@ -1,12 +1,12 @@
 import os
-import re
 import shutil
 import tempfile
 import threading
 import time
 
+from chronicle_app.services.exporters import assess_transformed_content
 from chronicle_app.services.nla_newspaper import should_skip_cleanup_for_nla_ocr_output
-from chronicle_app.services.output_quality import analyze_output_quality, build_run_health_summary
+from chronicle_app.services.output_quality import NEWSPAPER_PROFILES, analyze_output_quality, build_run_health_summary, page_coverage_warnings
 from chronicle_app.services.recovery_workstation import write_recovery_workstation_artifacts
 from chronicle_app.services.security import sanitize_log_text
 from chronicle_app.services.html_page_navigation import strip_page_boundary_headings
@@ -23,33 +23,11 @@ def _safe_error(value):
     return sanitize_log_text(value)
 
 
-def _approx_visible_text(content, *, fmt):
-    text = str(content or "")
-    if fmt == "html":
-        text = re.sub(r"<script\b[^>]*>.*?</script>", " ", text, flags=re.IGNORECASE | re.DOTALL)
-        text = re.sub(r"<style\b[^>]*>.*?</style>", " ", text, flags=re.IGNORECASE | re.DOTALL)
-        text = re.sub(r"<[^>]+>", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text
-
-
 def should_reject_cleaned_output(raw_content, cleaned_content, *, fmt, min_visible_ratio=0.72, min_raw_visible_chars=12000):
-    raw_visible = _approx_visible_text(raw_content, fmt=fmt)
-    cleaned_visible = _approx_visible_text(cleaned_content, fmt=fmt)
-    raw_len = len(raw_visible)
-    cleaned_len = len(cleaned_visible)
-    if raw_len < min_raw_visible_chars:
-        return False, {
-            "raw_visible_chars": raw_len,
-            "cleaned_visible_chars": cleaned_len,
-            "visible_ratio": 1.0 if raw_len == 0 else cleaned_len / raw_len,
-        }
-    ratio = 0.0 if raw_len == 0 else cleaned_len / raw_len
-    return ratio < min_visible_ratio, {
-        "raw_visible_chars": raw_len,
-        "cleaned_visible_chars": cleaned_len,
-        "visible_ratio": ratio,
-    }
+    return assess_transformed_content(
+        raw_content, cleaned_content, fmt=fmt,
+        min_visible_ratio=min_visible_ratio, min_raw_visible_chars=min_raw_visible_chars,
+    )
 
 
 def should_skip_cleanup_for_ocr_backed_nla_newspaper(raw_content, *, fmt, job_cfg):
@@ -333,12 +311,13 @@ def _cleanup_saved_output(
     try:
         reject_cleaned, stats = should_reject_cleaned_output(raw_content, cleaned, fmt=fmt)
         if reject_cleaned:
+            reason = "changed protected material" if stats['protected_content_changed'] else "shrunk too far"
             log_cb(
-                "[Finalize Guard] Cleaned output shrank too far; preserving raw assembled output "
+                f"[Finalize Guard] Cleaned output {reason}; preserving raw assembled output "
                 f"(visible chars {stats['raw_visible_chars']} -> {stats['cleaned_visible_chars']}, "
                 f"ratio {stats['visible_ratio']:.2f})."
             )
-            cleaned = raw_content
+            return
         qa_report = analyze_output_quality(cleaned, fmt=fmt, doc_profile=job_cfg.get("doc_profile"))
         if not qa_report["ok"]:
             log_cb(f"[Output QA] {qa_report['summary']}")
@@ -557,7 +536,7 @@ def maybe_delete_source_file(path, *, delete_source_on_success, is_protected_pat
     if not delete_source_on_success:
         return False
     if needs_review:
-        log_cb("Original source retained because the automatic reading still needs review.")
+        log_cb("Original source retained because the reading still needs review.")
         return False
     if is_protected_path_fn(path):
         log_cb(f"Protected folder rule: not deleting source file in protected directory: {path}")
@@ -765,11 +744,22 @@ def finalize_job_success(
             progress_file_obj=progress_file_obj,
             resume_state_path=resume_state_path,
         )
+    needs_review = bool(job_cfg.get("automatic_review_pages") or job_cfg.get("coverage_review_pages"))
+    profile = job_cfg.get("doc_profile")
+    if (delete_source_on_success and not needs_review and not merge_mode and fmt in {"html", "txt", "md"}
+            and (profile in NEWSPAPER_PROFILES or (profile == "comic" and fmt == "html"))):
+        try:
+            saved_text = _run_filesystem_call_with_timeout(
+                _read_text_file, output_path, timeout_s=FINALIZE_TEXT_CLEANUP_TIMEOUT_SECONDS,
+            )
+            needs_review = bool(page_coverage_warnings(saved_text, fmt=fmt, doc_profile=profile))
+        except (OSError, TimeoutError):
+            needs_review = True
     maybe_delete_source_file(
         source_path,
         delete_source_on_success=bool(delete_source_on_success and not job_cfg.get("targeted_trial")
                                       and job_cfg.get("webpage_reading_mode") != "article"),
-        needs_review=bool(job_cfg.get("automatic_review_pages")),
+        needs_review=needs_review,
         is_protected_path_fn=is_protected_path_fn,
         log_cb=log_cb,
     )

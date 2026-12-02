@@ -36,6 +36,11 @@ from chronicle_app.services.nla_newspaper import extract_nla_page_id
 from chronicle_app.services.nla_newspaper import fetch_trove_text
 from chronicle_app.services.nla_newspaper import parse_trove_article_rendition
 from chronicle_app.services.nla_newspaper import parse_trove_page_article_ids
+from chronicle_app.services.newspaper_recovery import recover_newspaper_page, supports_newspaper_recovery
+from chronicle_app.services.output_quality import page_coverage_warnings
+from chronicle_app.services.output_quality import newspaper_coverage_warnings
+from chronicle_app.services.pdf_auth import authenticate_pdf_document
+from chronicle_app.services.pdf_page_boundaries import append_legal_publication_footer
 from chronicle_app.services.pdf_page_boundaries import ensure_source_page_boundary
 from chronicle_app.services.pdf_page_boundaries import output_format_keeps_page_boundaries
 from chronicle_app.services.pdf_rendering import PdfPageRenderer
@@ -163,6 +168,7 @@ def _process_pdf_pages(
     methods = ["vision" for _ in range(total)]
     reported = [False for _ in range(total)]
     escalated_pages = set()
+    coverage_review_pages = {}
     used_dense_newspaper_local_ocr = False
     normalized_scope = normalize_pdf_page_scope_text_fn(page_scope)
     text_fast_path_logged = False
@@ -179,6 +185,34 @@ def _process_pdf_pages(
 
     def emit_page_output(page_idx, text):
         source_page = selected_page_indices[page_idx] + 1
+        if (doc_profile == "newspaper" and fmt in {"html", "epub"} and fitz is not None
+                and supports_newspaper_recovery(client, model) and newspaper_coverage_warnings(text, fmt=fmt)):
+            try:
+                with fitz.open(path) as document:
+                    authenticate_pdf_document(document, path, password=getattr(reader, "pdf_password", None))
+                    text, review_warning = recover_newspaper_page(
+                        text, client=client, page=document.load_page(source_page - 1),
+                        model=model, log_cb=log_cb, pause_cb=pause_cb,
+                        allow_columns=total == 1 and not page_attempt_only and "MERGE CONTINUITY RULES:" not in prompt,
+                    )
+                    if review_warning:
+                        coverage_review_pages.setdefault(review_warning, set()).add(source_page)
+            except InterruptedError:
+                raise
+            except (OSError, ValueError, RuntimeError) as error:
+                log_cb(f"[Newspaper recovery] Could not inspect source page {source_page} ({type(error).__name__}).")
+        if doc_profile == "legal" and text and output_format_keeps_page_boundaries(fmt):
+            read_footer = getattr(reader.pages[source_page - 1], "extract_legal_publication_footer", None)
+            if read_footer is not None:
+                try:
+                    footer_lines = read_footer()
+                except (RuntimeError, ValueError):
+                    footer_lines = ()
+                text = append_legal_publication_footer(text, footer_lines, fmt=fmt)
+        if not page_attempt_only:
+            for warning in page_coverage_warnings(text, fmt=fmt, doc_profile=doc_profile):
+                coverage_review_pages.setdefault(warning, set()).add(source_page)
+                log_cb(f"[Review] Source page {source_page}: {warning}.")
         rendered = ensure_source_page_boundary(text, source_page, fmt=fmt)
         if f_obj is not None and hasattr(f_obj, "write"):
             f_obj.write(rendered)
@@ -1456,7 +1490,7 @@ def _process_pdf_pages(
                 "newspaper strips in parallel for this page."
             )
 
-        def process_one_tile(tile_idx, *, write_directly):
+        def process_one_tile(tile_idx):
             tile_num = tile_idx + 1
             image_name = f"chronicle_page_{source_page}_strip_{tile_num}.png"
             image_bytes = build_page_tile_png_bytes(page_idx, tile_idx, tile_count)
@@ -1525,16 +1559,6 @@ def _process_pdf_pages(
                 f"[Gemini Image] Dense newspaper strip {tile_num}/{tile_count} "
                 f"returned {generated_len} character(s)."
             )
-            if write_directly:
-                if tile_idx == 0:
-                    emit_page_output(page_idx, generated or "")
-                else:
-                    if f_obj is not None and hasattr(f_obj, "write"):
-                        f_obj.write(generated or "")
-                        if hasattr(f_obj, "flush"):
-                            f_obj.flush()
-                    if mem is not None:
-                        mem.append(generated or "")
             return tile_idx, generated or ""
 
         if stream_rest_available and tile_count > 1:
@@ -1542,27 +1566,15 @@ def _process_pdf_pages(
             max_workers = min(tile_count, DENSE_NEWSPAPER_MAX_PARALLEL_STRIPS)
             with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="chronicle-newspaper-strip") as executor:
                 futures = [
-                    executor.submit(process_one_tile, tile_idx, write_directly=False)
+                    executor.submit(process_one_tile, tile_idx)
                     for tile_idx in range(tile_count)
                 ]
                 for future in concurrent.futures.as_completed(futures):
                     tile_idx, generated = future.result()
                     results[tile_idx] = generated
-            for tile_idx, generated in enumerate(results):
-                if not generated:
-                    continue
-                if tile_idx == 0:
-                    emit_page_output(page_idx, generated)
-                else:
-                    if f_obj is not None and hasattr(f_obj, "write"):
-                        f_obj.write(generated)
-                        if hasattr(f_obj, "flush"):
-                            f_obj.flush()
-                    if mem is not None:
-                        mem.append(generated)
         else:
-            for tile_idx in range(tile_count):
-                process_one_tile(tile_idx, write_directly=True)
+            results = [process_one_tile(tile_idx)[1] for tile_idx in range(tile_count)]
+        emit_page_output(page_idx, "\n".join(results))
         methods[page_idx] = "pro-image-strips"
 
     while curr < total:
@@ -2102,6 +2114,8 @@ def _process_pdf_pages(
                     curr += 1
     return {
         "used_dense_newspaper_local_ocr": used_dense_newspaper_local_ocr,
+        **({"coverage_review_pages": {warning: sorted(pages) for warning, pages in coverage_review_pages.items()}}
+           if coverage_review_pages else {}),
     }
 
 
@@ -2124,6 +2138,7 @@ def process_pdf(*args, **kwargs):
         used_local_ocr = False
         argon_pages = []
         review_pages = []
+        coverage_review_pages = {}
         for done, page_index in enumerate(selected, 1):
             confidence = {}
             attempts = {}
@@ -2145,6 +2160,7 @@ def process_pdf(*args, **kwargs):
             result = read_adaptive_page(
                 read_page, fmt=settings['fmt'], log_cb=settings['log_cb'],
                 pause_cb=settings['pause_cb'], page_label=f'Page {page_index + 1}',
+                doc_profile=settings['doc_profile'],
             )
             if settings['pause_cb']:
                 settings['pause_cb']()
@@ -2154,7 +2170,10 @@ def process_pdf(*args, **kwargs):
                     settings['f_obj'].flush()
             if settings['mem'] is not None:
                 settings['mem'].append(result.text)
-            used_local_ocr = used_local_ocr or bool((attempts.get(result.model) or {}).get('used_dense_newspaper_local_ocr'))
+            selected_attempt = attempts.get(result.model) or {}
+            used_local_ocr = used_local_ocr or bool(selected_attempt.get('used_dense_newspaper_local_ocr'))
+            for warning, pages in selected_attempt.get('coverage_review_pages', {}).items():
+                coverage_review_pages.setdefault(warning, []).extend(pages)
             if result.model == GEMINI_REASONING_MODEL:
                 argon_pages.append(page_index + 1)
             if result.needs_review:
@@ -2168,7 +2187,8 @@ def process_pdf(*args, **kwargs):
                     settings['page_progress_cb'](done, len(selected), page_index + 1)
                 except TypeError:
                     settings['page_progress_cb'](done, len(selected))
-        return {'used_dense_newspaper_local_ocr': used_local_ocr, 'automatic_argon_pages': argon_pages, 'automatic_review_pages': review_pages}
+        return {'used_dense_newspaper_local_ocr': used_local_ocr, 'automatic_argon_pages': argon_pages, 'automatic_review_pages': review_pages,
+                **({'coverage_review_pages': coverage_review_pages} if coverage_review_pages else {})}
     finally:
         close = getattr(reader, 'close', None)
         if callable(close):

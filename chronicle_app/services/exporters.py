@@ -1,29 +1,115 @@
+import csv
+import io
 import json
-from html import escape
+from collections import Counter
+from html import escape, unescape
 import os
 import re
 import time
+from unicodedata import normalize
+from urllib.parse import unquote
+
+
+def strip_export_fence(content, fmt):
+    match = re.fullmatch(
+        rf"\s*```(?:{re.escape(fmt)})?[ \t]*\r?\n(.*?)\r?\n```\s*",
+        str(content or ""), re.IGNORECASE | re.DOTALL,
+    )
+    return match.group(1) if match else str(content or "")
 
 
 def _approx_visible_text(content, *, fmt):
-    text = str(content or "")
-    if fmt == "html":
-        text = re.sub(r"<script\b[^>]*>.*?</script>", " ", text, flags=re.IGNORECASE | re.DOTALL)
-        text = re.sub(r"<style\b[^>]*>.*?</style>", " ", text, flags=re.IGNORECASE | re.DOTALL)
+    text = strip_export_fence(content, fmt)
+    if fmt in {"html", "epub", "pdf"}:
+        text = re.sub(r"<(script|style|head)\b[^>]*>.*?</\1>", " ", text, flags=re.IGNORECASE | re.DOTALL)
+        text = re.sub(r"<!--.*?-->", " ", text, flags=re.DOTALL)
         text = re.sub(r"<[^>]+>", " ", text)
-    text = re.sub(r"\s+", " ", text).strip()
-    return text
+        text = unescape(text)
+    return " ".join(text.split())
+
+
+def protected_html_content_changed(raw_content, transformed_content, *, fmt):
+    """Detect dropped or altered content that a document-length check can miss."""
+    if fmt not in {"html", "epub", "pdf"} or raw_content == transformed_content or not raw_content:
+        return False
+    if not re.search(r"<(?:table|caption|figure|figcaption|img|footer|cite|a)\b|doc-footnote", raw_content, re.IGNORECASE):
+        return False
+    from lxml import html
+
+    def clean(value):
+        return " ".join(value.translate(str.maketrans("‘’“”–—", "''\"\"--")).split())
+
+    def inventory(content):
+        root = html.fragment_fromstring(content or "", create_parent="div")
+        protected = Counter()
+        for row in root.xpath(".//table//tr"):
+            cells = tuple((clean(cell.text_content()), cell.get("rowspan", "1"), cell.get("colspan", "1"))
+                          for cell in row.xpath("./th|./td"))
+            if cells:
+                protected[("row", cells)] += 1
+        for block in root.xpath(".//caption|.//figcaption|.//footer|.//cite|.//*[@role='doc-footnote']"):
+            text = clean(block.text_content())
+            if text:
+                protected[(block.tag, text)] += 1
+        for image in root.xpath(".//img[@alt]|.//*[@role='img' and @aria-label]"):
+            alt = clean(image.get("alt") or image.get("aria-label", ""))
+            if alt:
+                protected[("alternative text", alt)] += 1
+        targets = set(root.xpath(".//*[@id]/@id"))
+        for link in root.xpath(".//a[@href and not(ancestor::nav)]"):
+            href = link.get("href").strip()
+            if href and not link.get("class", "").startswith("skip-link"):
+                protected[("link", href, clean(link.text_content()))] += 1
+                if href.startswith("#") and unquote(href[1:]) in targets:
+                    protected[("link target", unquote(href[1:]))] += 1
+        return protected
+
+    return bool(inventory(raw_content) - inventory(transformed_content))
+
+
+def _structured_content(content, fmt):
+    text = strip_export_fence(content, fmt).strip()
+    if fmt == "json":
+        return json.dumps(json.loads(text), sort_keys=True, ensure_ascii=False)
+    return tuple(tuple(row) for row in csv.reader(io.StringIO(text), strict=True) if row)
+
+
+def assess_transformed_content(raw_content, transformed_content, *, fmt, min_visible_ratio=0.72, min_raw_visible_chars=12000):
+    raw_visible = _approx_visible_text(raw_content, fmt=fmt)
+    new_visible = _approx_visible_text(transformed_content, fmt=fmt)
+    raw_len = len(raw_visible)
+    new_len = len(new_visible)
+    ratio = new_len / raw_len if raw_len else 1.0
+    changed = False
+    if raw_content != transformed_content:
+        if fmt in {"csv", "json"}:
+            try:
+                changed = _structured_content(raw_content, fmt) != _structured_content(transformed_content, fmt)
+            except (ValueError, csv.Error):
+                changed = True
+        else:
+            def tokens(text):
+                return Counter(re.findall(
+                    r"(?<!\w)[+−-](?=\d)|\w+|[^\w\s.,;:!?\"'’‘“”*#_`~<>–—()\[\]-]",
+                    normalize("NFC", text),
+                ))
+
+            changed = bool(tokens(raw_visible) - tokens(new_visible))
+            changed = changed or protected_html_content_changed(raw_content, transformed_content, fmt=fmt)
+    return changed or (raw_len >= min_raw_visible_chars and ratio < min_visible_ratio), {
+        "raw_visible_chars": raw_len,
+        "cleaned_visible_chars": new_len,
+        "visible_ratio": ratio,
+        "protected_content_changed": changed,
+    }
 
 
 def should_reject_transformed_content(raw_content, transformed_content, *, fmt, min_visible_ratio=0.72, min_raw_visible_chars=12000):
-    raw_visible = _approx_visible_text(raw_content, fmt=fmt)
-    transformed_visible = _approx_visible_text(transformed_content, fmt=fmt)
-    raw_len = len(raw_visible)
-    transformed_len = len(transformed_visible)
-    if raw_len < min_raw_visible_chars:
-        return False
-    ratio = 0.0 if raw_len == 0 else transformed_len / raw_len
-    return ratio < min_visible_ratio
+    reject, _ = assess_transformed_content(
+        raw_content, transformed_content, fmt=fmt,
+        min_visible_ratio=min_visible_ratio, min_raw_visible_chars=min_raw_visible_chars,
+    )
+    return reject
 
 
 def _set_pdf_metadata(pdf, *, title="Chronicle PDF Output"):
@@ -44,17 +130,23 @@ def _set_pdf_metadata(pdf, *, title="Chronicle PDF Output"):
 
 
 def save_pdf(path, content, large_print=False, *, fpdf_cls, sanitize_latin1_fn, title="Chronicle PDF Output"):
-    pdf = fpdf_cls()
-    pdf.add_page()
-    pdf.set_auto_page_break(auto=True, margin=15)
-    pdf.set_font("Helvetica", size=18 if large_print else 11)
-    _set_pdf_metadata(pdf, title=title)
+    def new_pdf():
+        document = fpdf_cls()
+        document.add_page()
+        document.set_auto_page_break(auto=True, margin=15)
+        document.set_font("Helvetica", size=18 if large_print else 11)
+        _set_pdf_metadata(document, title=title)
+        return document
+
+    pdf = new_pdf()
     try:
         pdf.write_html(content)
         pdf.output(path)
     except Exception:
-        pdf.multi_cell(0, 16 if large_print else 10, text=sanitize_latin1_fn(content))
-        pdf.output(path)
+        content.encode("latin-1")  # Let finalization preserve unsupported text in its UTF-8 fallback.
+        fallback = new_pdf()
+        fallback.multi_cell(0, 16 if large_print else 10, text=sanitize_latin1_fn(content))
+        fallback.output(path)
 
 
 def save_docx(path, content, *, docx_module):
@@ -134,6 +226,7 @@ def save_epub(path, title, content, lang_code="en", text_dir="ltr", *, epub_modu
     root = html.fragment_fromstring(content or "", create_parent="div")
     chapters = []
     current = []
+    pending_anchors = []
     chapter_title = title
     heading_present = False
 
@@ -142,6 +235,8 @@ def save_epub(path, title, content, lang_code="en", text_dir="ltr", *, epub_modu
             yield container.text
         for node in container:
             if node.tag in {"main", "article", "section", "div"} and node.find(".//h2") is not None:
+                if node.get("id"):
+                    yield (node.get("id"),)
                 yield from nodes(node)
                 if node.tail:
                     yield node.tail
@@ -158,8 +253,19 @@ def save_epub(path, title, content, lang_code="en", text_dir="ltr", *, epub_modu
         chapter.content = f'<div dir="{escape(text_dir, quote=True)}">{heading}{"".join(current)}</div>'
         chapters.append(chapter)
 
+    def append_pending_anchors():
+        for anchor_id in pending_anchors:
+            anchor = etree.Element("span", id=anchor_id)
+            current.append(etree.tostring(anchor, encoding="unicode", method="xml"))
+        pending_anchors.clear()
+
     for node in nodes(root):
+        if isinstance(node, tuple):
+            pending_anchors.append(node[0])
+            continue
         if isinstance(node, str):
+            if node.strip():
+                append_pending_anchors()
             current.append(escape(node))
             continue
         if node.tag == "h2":
@@ -171,9 +277,23 @@ def save_epub(path, title, content, lang_code="en", text_dir="ltr", *, epub_modu
         elif node.tag == "h1" and not heading_present:
             chapter_title = " ".join(node.text_content().split()) or title
             heading_present = True
+        append_pending_anchors()
         current.append(etree.tostring(node, encoding="unicode", method="xml"))
+    append_pending_anchors()
     append_chapter()
     epub_chapters = chapters
+    chapter_trees = [html.fragment_fromstring(chapter.content) for chapter in epub_chapters]
+    targets = {}
+    for chapter, tree in zip(epub_chapters, chapter_trees):
+        for element in tree.xpath(".//*[@id]"):
+            targets.setdefault(element.get("id"), chapter.file_name)
+    for chapter, tree in zip(epub_chapters, chapter_trees):
+        for link in tree.xpath(".//a[starts-with(@href, '#')]"):
+            href = link.get("href")
+            target = targets.get(unquote(href[1:]))
+            if target and target != chapter.file_name:
+                link.set("href", target + href)
+        chapter.content = etree.tostring(tree, encoding="unicode", method="xml")
     for chapter in epub_chapters:
         book.add_item(chapter)
     book.spine = ["nav"] + epub_chapters
@@ -223,16 +343,16 @@ def dispatch_save(
             content = apply_expanded_abbreviations_fn(content, cfg.get("doc_profile"))
         except TypeError:
             content = apply_expanded_abbreviations_fn(content)
-    if cfg.get("merge_files", False):
-        content = strip_synthetic_page_filename_headings_fn(content, fmt)
     if should_reject_transformed_content(raw_content, content, fmt=fmt):
         content = raw_content
+    if cfg.get("merge_files", False):
+        content = strip_synthetic_page_filename_headings_fn(content, fmt)
     if fmt == "docx":
         save_docx_fn(path, content)
     elif fmt == "pdf":
         save_pdf_fn(path, content, cfg.get("large_print", False), title=title)
     elif fmt == "json":
-        cleaned = content.strip()[7:-3].strip() if content.strip().startswith("```json") else content.strip()
+        cleaned = strip_export_fence(content, fmt).strip()
         try:
             payload = json.loads(cleaned)
         except Exception:
@@ -240,7 +360,7 @@ def dispatch_save(
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, indent=4)
     elif fmt == "csv":
-        cleaned = content.replace("```csv", "").replace("```", "").strip()
+        cleaned = strip_export_fence(content, fmt).strip()
         with open(path, "w", encoding="utf-8") as fh:
             fh.write(cleaned)
     elif fmt == "epub":

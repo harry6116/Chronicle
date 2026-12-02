@@ -97,9 +97,7 @@ def apply_newspaper_html_safety_fallback(text_content, format_type, doc_profile,
         cleaned = _inject_notice_inside_document(cleaned, notice)
     if len(cleaned) <= max_chars:
         return cleaned
-    body = re.sub(r"<figure\b[^>]*>.*?</figure>", "", cleaned, flags=re.IGNORECASE | re.DOTALL)
-    body = re.sub(r"<table\b[^>]*>.*?</table>", "", body, flags=re.IGNORECASE | re.DOTALL)
-    body = re.sub(r"<section\b[^>]*>\s*</section>", "", body, flags=re.IGNORECASE | re.DOTALL)
+    body = re.sub(r"<section\b[^>]*>\s*</section>", "", cleaned, flags=re.IGNORECASE | re.DOTALL)
     if format_type in ("html", "epub") and notice and notice not in body:
         body = _inject_notice_inside_document(body, notice)
     return body
