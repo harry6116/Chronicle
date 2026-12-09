@@ -1,5 +1,5 @@
-# Chronicle 2.0.1
+# Chronicle 2.0.2
 
-- Saving and optional cleanup now check for missing content across document types. If cleanup would lose text or details such as table rows, captions, footnotes, or source links, Chronicle keeps the original extraction.
-- EPUB links to notes and other chapters now work across chapter breaks.
-- Chronicle makes extra checks on dense newspaper pages to recover easily missed advertisement indexes and shipping columns. If a page still looks incomplete, Chronicle keeps the original and flags it for review.
+- Chronicle can take a closer look at small writing in document photos. In Automatic mode, it can use up to three close-ups alongside the full photo to help read the text in context.
+- In Preferences, Photo Processing lets you choose Automatic, keep the full photo in colour at its original size, or use standard image processing. Chronicle leaves your original photos intact during preparation.
+- You can choose separately whether Chronicle automatically saves Markdown extraction receipts and Review Workbench files. The format you choose for your reading is saved as usual.

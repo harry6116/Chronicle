@@ -44,6 +44,60 @@ for extension in ("jpg", "tiff"):
 ''', directory], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_military_photo_uses_oriented_colour_at_native_resolution(self):
+        # Exercise real image decoding independently of the UI suite's PIL stubs.
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([sys.executable, "-c", """
+import sys
+from pathlib import Path
+from PIL import Image
+from chronicle_app.services.document_processors import process_img
+
+source = Path(sys.argv[1]) / "diary.JPG"
+photo = Image.new("RGB", (120, 80), (218, 224, 221))
+photo.paste((36, 65, 168), (0, 0, 30, 20))
+exif = photo.getexif()
+exif[274] = 8
+photo.save(source, exif=exif)
+original = source.read_bytes()
+payload_paths = []
+
+def build_payload(model, prompt, path, mime):
+    assert mime == "image/jpeg"
+    assert Path(path).parent != source.parent
+    payload_paths.append(Path(path))
+    with Image.open(path) as image:
+        assert image.format == "JPEG" and image.size == (80, 120)
+        assert image.getexif().get(274) is None
+        r, g, b = image.getpixel((10, 105))
+        assert b > g + 60 and b > r + 60
+
+calls = []
+
+def legacy_enhancement(path):
+    calls.append("standard")
+    return path
+
+for prompt, mode, colour in (
+    ("MILITARY RULES:", None, True),
+    ("MILITARY RULES:", "standard", False),
+    ("GENERAL RULES:", "colour", True),
+    ("GENERAL RULES:", "auto", False),
+    ("MILITARY RULES:", "unrecognised", True),
+):
+    options = {} if mode is None else {"photo_processing": mode}
+    process_img(None, str(source), "reading.html", "html", prompt, "gpt",
+                None, [], print, enhance_image_fn=legacy_enhancement,
+                build_payload_fn=build_payload if colour else lambda *args: None,
+                build_request_cache_key_fn=lambda *args: "", sha256_file_fn=lambda path: "",
+                stream_with_cache_fn=lambda *args, **kwargs: None, generate_retry_fn=None,
+                **options)
+assert source.read_bytes() == original
+assert calls == ["standard", "standard"]
+assert len(payload_paths) == 3 and not any(path.exists() for path in payload_paths)
+""", directory], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_process_text_streams_docx_batches(self):
         calls = []
         fake_docx = types.SimpleNamespace(

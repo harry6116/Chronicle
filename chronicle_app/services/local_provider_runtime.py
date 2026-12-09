@@ -13,6 +13,11 @@ import urllib.request
 from urllib.parse import urlsplit
 from pathlib import Path
 
+from chronicle_app.services.document_processors import (
+    prepare_colour_photo_for_scan,
+    use_colour_photo_processing,
+)
+from chronicle_app.services.photo_details import build_photo_detail_views
 from chronicle_app.services.handwriting_forms import normalize_form_semantics_html
 from chronicle_app.services.pdf_auth import authenticate_pdf_document
 from chronicle_app.services.runtime_policies import OFFLINE_PRIVATE_MODEL, is_offline_model
@@ -267,13 +272,17 @@ def _image_b64(path):
         return base64.b64encode(fh.read()).decode("ascii")
 
 
-def _call_ollama(client, *, prompt, text_input="", image_paths=None, num_predict=1800):
+def _call_ollama(client, *, prompt, text_input="", image_paths=None, num_predict=1800, photo_views=()):
     content = prompt
     if text_input:
         content += "\n\nLOCAL TEXT INPUT:\n" + text_input
+    if photo_views:
+        labels = "\n".join(label for label, _ in photo_views)
+        content += "\n\nThe first image is the full photo. The remaining images are close-ups in this order.\n" + labels
     message = {"role": "user", "content": content}
     if image_paths:
         message["images"] = [_image_b64(path) for path in image_paths]
+        message["images"].extend(base64.b64encode(data).decode("ascii") for _, data in photo_views)
     payload = {
         "model": client.model,
         "think": False,
@@ -512,22 +521,30 @@ def process_offline_document(
     memory,
     log_cb,
     max_pdf_pages=1,
+    photo_processing="auto",
 ):
     if not isinstance(client, LocalOllamaClient):
         client = get_offline_client(OFFLINE_PRIVATE_MODEL)
     log_cb("[Private Offline] Running local-only extraction. No document upload will be used.")
     image_paths = []
+    staged_photo = None
+    photo_views = []
     text_input = ""
     lowered_ext = str(ext or "").lower()
     if lowered_ext == ".pdf":
         image_paths = _render_pdf_pages(path, max_pages=max_pdf_pages)
         text_input = _extract_pdf_text(path, max_pages=max_pdf_pages)
     elif lowered_ext in {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".tif", ".webp"}:
-        image_paths = [path]
+        if doc_profile != "comic" and photo_processing not in ("colour", "standard"):
+            photo_views = build_photo_detail_views(path)
+        if photo_views or use_colour_photo_processing(photo_processing, is_military=doc_profile == "military"):
+            staged_photo = prepare_colour_photo_for_scan(path)
+        image_paths = [staged_photo or path]
     else:
         text_input = _read_text_input(path)
     try:
-        raw = _call_ollama(client, prompt=prompt, text_input=text_input, image_paths=image_paths)
+        photo_options = {"photo_views": photo_views} if photo_views else {}
+        raw = _call_ollama(client, prompt=prompt, text_input=text_input, image_paths=image_paths, **photo_options)
         raw = _strip_offline_reasoning(raw)
         raw = _strip_offline_prompt_leakage(raw)
         raw = _strip_offline_remote_images(raw)
@@ -539,6 +556,8 @@ def process_offline_document(
             raw = "<h1>Private Offline Extraction</h1>\n<p>" + raw.replace("\n", "</p>\n<p>") + "</p>"
         return _write_output(raw, fmt=fmt, doc_profile=doc_profile, file_obj=file_obj, memory=memory)
     finally:
+        if staged_photo:
+            Path(staged_photo).unlink(missing_ok=True)
         for image_path in image_paths:
             parent = Path(image_path).parent
             if parent.name.startswith("chronicle_offline_pdf_"):

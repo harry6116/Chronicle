@@ -360,6 +360,15 @@ Key protections include:
 
 ### Preferences and Advanced Controls
 
+#### Photo Processing
+
+- **Automatic (look for small writing)** works across document presets. Chronicle looks for small writing and can use up to three close-ups along with the full photo. It keeps colour and camera orientation when using close-ups and when reading military photos.
+- **Preserve colour and original resolution** uses the full photo in colour at its original size, with the camera orientation applied.
+- **Use standard image processing** uses Chronicle's usual photo processing for your reading engine.
+
+Close-ups give the reader a larger view of the area. Review any words it marks as unclear. Chronicle prepares temporary images and leaves the original file intact during preparation.
+
+
 Chronicle exposes detailed behavior controls through Preferences, including:
 
 - default document profile

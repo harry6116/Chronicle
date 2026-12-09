@@ -2,6 +2,12 @@
 
 This history describes changes users may notice. The desktop app release series began at 1.0.0 in April 2026. Earlier version numbers below belong to the original project and follow a different sequence.
 
+## [2.0.2]
+
+- Chronicle can look for small writing in document photos across presets. When it finds likely small writing, it uses close-ups alongside the full photo to help read the text in context.
+- Photo Processing in Preferences lets you use automatic close-ups, keep the full photo in colour at its original size, or use standard processing. Chronicle leaves the original photo alone during preparation.
+- Choose separately whether Chronicle saves a Markdown receipt and Review Workbench files after extraction.
+
 ## [2.0.1]
 
 - Protect extracted text, table rows, captions, footnotes, and source links during optional cleanup and saving across document types.

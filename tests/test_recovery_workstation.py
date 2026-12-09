@@ -95,6 +95,28 @@ class RecoveryWorkstationTest(unittest.TestCase):
         pack = domain_pack_for_profile("museum")
         self.assertIn("general accessibility cleanup", pack["pack_items"])
 
+    def test_automatic_sidecar_settings_are_independent_of_markdown_output(self):
+        for save_markdown, save_review in ((True, True), (True, False), (False, True), (False, False)):
+            with self.subTest(markdown=save_markdown, review=save_review), tempfile.TemporaryDirectory() as tmpdir:
+                directory = Path(tmpdir)
+                source = directory / "source.JPG"
+                source.touch()
+                output = directory / "reading.md"
+                reading = "# Diary\n\nRecorded events."
+                output.write_text(reading, encoding="utf-8")
+                artifacts = write_recovery_workstation_artifacts(
+                    source_path=str(source), output_path=str(output), fmt="md",
+                    job_cfg={"auto_save_markdown_receipt": save_markdown, "auto_save_review_documents": save_review},
+                )
+                self.assertEqual(output.read_text(encoding="utf-8"), reading)
+                self.assertEqual((directory / "reading.chronicle_receipt.md").exists(), save_markdown)
+                self.assertEqual((directory / "reading.chronicle_review.html").exists(), save_review)
+                self.assertEqual((directory / "reading.chronicle_receipt.json").exists(), save_review)
+                self.assertEqual(bool(artifacts.get("review_workbench_path")), save_review)
+                if save_review:
+                    workbench = Path(artifacts["review_workbench_path"]).read_text(encoding="utf-8")
+                    self.assertIn('<a href="source.JPG">Open source image</a>', workbench)
+
     def test_write_recovery_workstation_artifacts_creates_accessible_sidecars(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             output = Path(tmpdir) / "source.html"

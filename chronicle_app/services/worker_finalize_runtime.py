@@ -794,12 +794,14 @@ def finalize_job_success(
                 total_units=current_file_page_total,
             )
             if artifacts:
-                result["review_workbench_path"] = artifacts.get("review_workbench_path")
-                log_cb(
-                    "[Review] "
-                    f"Receipt: {artifacts.get('receipt_path', '')} | "
-                    f"Workbench: {artifacts.get('review_workbench_path', '')}"
-                )
+                saved_artifacts = []
+                if receipt_path := artifacts.get("receipt_path"):
+                    saved_artifacts.append(f"Receipt: {receipt_path}")
+                if workbench_path := artifacts.get("review_workbench_path"):
+                    result["review_workbench_path"] = workbench_path
+                    saved_artifacts.append(f"Workbench: {workbench_path}")
+                if saved_artifacts:
+                    log_cb("[Review] " + " | ".join(saved_artifacts))
         except Exception as ex:
             log_cb(f"[Review] Warning: could not create recovery workbench artifacts ({_safe_error(ex)})")
     if memory_telemetry:

@@ -463,7 +463,7 @@ if getattr(sys, 'frozen', False):
 
 # --- CONSTANTS ---
 APP_NAME = "Chronicle"
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.0.2"
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -1367,7 +1367,7 @@ def process_epub(client, path, out, fmt, prompt, model, f_obj, mem, log_cb, paus
         resume_from_batch=resume_from_batch,
     )
 
-def process_img(client, path, out, fmt, prompt, model, f_obj, mem, log_cb, pause_cb=None):
+def process_img(client, path, out, fmt, prompt, model, f_obj, mem, log_cb, pause_cb=None, *, photo_processing="auto"):
     return shared_process_img(
         client,
         path,
@@ -1386,6 +1386,7 @@ def process_img(client, path, out, fmt, prompt, model, f_obj, mem, log_cb, pause
         stream_with_cache_fn=stream_with_cache,
         generate_retry_fn=generate_retry,
         remove_fn=os.remove,
+        photo_processing=photo_processing,
     )
 
 def process_rendered_document(client, path, out, fmt, prompt, model, f_obj, mem, log_cb, pause_cb=None, page_progress_cb=None, resume_from_page=0):
@@ -1435,6 +1436,9 @@ class MainFrame(wx.Frame):
             'low_memory_mode': False,
             'memory_telemetry': False,
             'auto_save_processing_log': False,
+            'photo_processing': 'auto',
+            'auto_save_markdown_receipt': True,
+            'auto_save_review_documents': True,
             'academic_footnote_mode': 'endnotes',
             'academic_annotation_mode': 'inline',
             'output_dir': os.path.join(SCRIPT_DIR, "output_html"),
@@ -3521,7 +3525,7 @@ class MainFrame(wx.Frame):
                 pages = sorted({page for group in warnings.values() if isinstance(group, list)
                                 for page in group if type(page) is int and page > 0})
                 review_scope = ",".join(map(str, pages))
-            if review_scope and not self.is_running:
+            if review_scope and path.lower().endswith(".pdf") and not self.is_running:
                 actions.append(("Queue flagged pages for retry", "retry"))
         if path and not self.is_running and self.queue[idx].get("status") in {"Queued", "Paused"}:
             actions.append(("Choose reading export", "export"))
@@ -5192,9 +5196,12 @@ class MainFrame(wx.Frame):
                         progress_file_obj=progress_file_obj,
                         resume_state_path=resume_state_path,
                     )
-                    if success.get("review_workbench_path"):
-                        self.queue[qidx]["review_workbench_path"] = success["review_workbench_path"]
-                        self.queue[qidx]["output_path"] = success["output_path"]
+                    if not merge_mode:
+                        row = self.queue[qidx]
+                        row.pop("review_workbench_path", None)
+                        if review_path := success.get("review_workbench_path"):
+                            row["review_workbench_path"] = review_path
+                        row["output_path"] = success["output_path"]
                         self.SaveActiveSession()
                     if success['set_page_done_to_total']:
                         self.current_file_page_done = self.current_file_page_total

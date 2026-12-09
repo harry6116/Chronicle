@@ -348,13 +348,10 @@ def build_extraction_receipt_text(receipt):
         "",
         receipt.get("qa_summary", "Output QA unavailable."),
         "",
-        "## Review Workbench",
-        "",
-        f"Workbench: {receipt.get('review_workbench_name', '')}",
-        "",
-        "## Triage",
-        "",
     ]
+    if workbench_name := receipt.get("review_workbench_name"):
+        lines.extend(["## Review Workbench", "", f"Workbench: {workbench_name}", ""])
+    lines.extend(["## Triage", ""])
     for signal in receipt.get("plan", {}).get("triage", {}).get("signals", []):
         lines.append(f"- {signal}")
     lines.extend(["", "## Recommendations", ""])
@@ -378,8 +375,10 @@ def build_review_workbench_html(receipt):
     warning_items = "\n".join(f"<li>{html.escape(str(item))}</li>" for item in warnings) or "<li>No warnings.</li>"
     source_href = quote(receipt.get("source_link", ""), safe="")
     output_href = quote(receipt.get("output_name", ""), safe="")
+    source_is_pdf = receipt.get("source_name", "").lower().endswith(".pdf")
+    source_label = "Open source PDF" if source_is_pdf else "Open source image"
     def page_link(page):
-        if not source_href:
+        if not (source_href and source_is_pdf):
             return f"Source page {page}"
         return f'<a href="{source_href}#page={page}">Open source page {page}</a>'
 
@@ -441,7 +440,7 @@ def build_review_workbench_html(receipt):
         <dt>Format</dt><dd>{html.escape(str(receipt.get('format', '')).upper())}</dd>
       </dl>
       <p><a href="{output_href}">Open reading output</a></p>
-      {f'<p><a href="{source_href}">Open source PDF</a></p>' if source_href else ''}
+      {f'<p><a href="{source_href}">{source_label}</a></p>' if source_href else ''}
       {f'<p>{article_pages}</p>' if article_pages else ''}
     </section>
     <section id="warnings" aria-labelledby="warnings-heading">
@@ -480,7 +479,10 @@ def write_recovery_workstation_artifacts(
     routing=None,
     time_module=time,
 ):
-    if not output_path:
+    config = job_cfg or {}
+    save_markdown = config.get("auto_save_markdown_receipt", True)
+    save_review = config.get("auto_save_review_documents", True)
+    if not output_path or not (save_markdown or save_review):
         return {}
     output_sample = _read_output_excerpt(output_path)
     qa_report = analyze_output_quality(output_sample, fmt=fmt, doc_profile=(job_cfg or {}).get("doc_profile", "standard"))
@@ -512,6 +514,9 @@ def write_recovery_workstation_artifacts(
     receipt_path = _sidecar_path(output_path, ".chronicle_receipt.md")
     workbench_path = _sidecar_path(output_path, ".chronicle_review.html")
     json_path = _sidecar_path(output_path, ".chronicle_receipt.json")
+    source_ext = os.path.splitext(source_path or "")[1].lower()
+    source_is_linkable = source_ext in {".pdf", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"}
+    source_is_beside_output = source_path and os.path.dirname(os.path.abspath(source_path)) == os.path.dirname(os.path.abspath(output_path))
     receipt = {
         "generated_at": _now_stamp(time_module),
         "source_name": os.path.basename(source_path or ""),
@@ -524,19 +529,16 @@ def write_recovery_workstation_artifacts(
         "qa_summary": qa_report.get("summary", "Output QA unavailable."),
         "qa_report": qa_report,
         "plan": plan,
-        "review_workbench_name": os.path.basename(workbench_path),
+        "review_workbench_name": os.path.basename(workbench_path) if save_review else "",
         "article_source_pages": list((job_cfg or {}).get("article_source_pages", [])),
-        "source_link": os.path.basename(source_path) if source_path and source_path.lower().endswith(".pdf")
-                       and os.path.dirname(os.path.abspath(source_path)) == os.path.dirname(os.path.abspath(output_path))
-                       else "",
+        "source_link": os.path.basename(source_path) if source_is_linkable and source_is_beside_output else "",
     }
-    _write_text(workbench_path, build_review_workbench_html(receipt))
-    _write_text(receipt_path, build_extraction_receipt_text(receipt))
-    _write_text(json_path, json.dumps(receipt, indent=2, sort_keys=True))
-    return {
-        "receipt_path": receipt_path,
-        "review_workbench_path": workbench_path,
-        "json_path": json_path,
-        "qa_report": qa_report,
-        "plan": plan,
-    }
+    artifacts = {"qa_report": qa_report, "plan": plan}
+    if save_markdown:
+        _write_text(receipt_path, build_extraction_receipt_text(receipt))
+        artifacts["receipt_path"] = receipt_path
+    if save_review:
+        _write_text(json_path, json.dumps(receipt, indent=2, sort_keys=True))
+        _write_text(workbench_path, build_review_workbench_html(receipt))
+        artifacts.update(review_workbench_path=workbench_path, json_path=json_path)
+    return artifacts

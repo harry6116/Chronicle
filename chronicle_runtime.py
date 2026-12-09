@@ -67,6 +67,11 @@ from chronicle_app.services.exporters import (
 )
 from chronicle_app.services.security import sanitize_log_text
 from chronicle_app.services.comic_images import append_comic_detail_views, comic_generation_config
+from chronicle_app.services.photo_details import (
+    append_photo_detail_views,
+    build_photo_detail_views,
+    photo_detail_fingerprint,
+)
 from chronicle_app.services.prompting import (
     build_prompt as build_shared_prompt,
     enforce_archival_heading_structure as shared_enforce_archival_heading_structure,
@@ -109,6 +114,7 @@ from chronicle_app.services.document_processors import (
     SUPPORTED_EXTENSIONS as SHARED_SUPPORTED_EXTENSIONS,
     SUPPORTED_IMAGE_EXTENSIONS,
     prepare_image_for_scan,
+    prepare_colour_photo_for_scan,
 )
 
 # Dynamically link Homebrew's Python site-packages for Mac users
@@ -992,19 +998,30 @@ def process_fitz_text_document_cli(client, file_path, output_path, format_type, 
             memory_list=memory_list,
         )
 
-def process_image(client, file_path, output_path, format_type, prompt_text, model_name, file_obj, memory_list):
+def process_image(client, file_path, output_path, format_type, prompt_text, model_name, file_obj, memory_list, *, include_photo_details=True):
     profile_key = "newspaper" if "HISTORICAL NEWSPAPER RULES" in prompt_text else None
     if "MODERN NEWSPAPER / E-PAPER RULES" in prompt_text:
         profile_key = "modern_newspaper"
     staged_path = prepare_image_for_scan(file_path, log_cb=print)
     enhanced_path = staged_path
     try:
-        enhanced_path = prepare_comic_image_for_scan(staged_path) if "COMICS / MANGA / GRAPHIC NOVELS RULES:" in prompt_text else enhance_image_for_microtext(staged_path)
+        is_comic = "COMICS / MANGA / GRAPHIC NOVELS RULES:" in prompt_text
+        views = build_photo_detail_views(staged_path) if include_photo_details and not is_comic else []
+        if is_comic:
+            enhanced_path = prepare_comic_image_for_scan(staged_path)
+        elif views or "MILITARY RULES:" in prompt_text:
+            enhanced_path = prepare_colour_photo_for_scan(staged_path)
+        else:
+            enhanced_path = enhance_image_for_microtext(staged_path)
+        fingerprint = photo_detail_fingerprint(sha256_file(enhanced_path), views)
         if "claude" in model_name or "gpt" in model_name:
-            payload = build_multimodal_payload(model_name, prompt_text, enhanced_path, "image/png")
-            if "COMICS / MANGA / GRAPHIC NOVELS RULES:" in prompt_text:
+            mime_type = "image/jpeg" if enhanced_path.endswith(".jpg") else "image/png"
+            payload = build_multimodal_payload(model_name, prompt_text, enhanced_path, mime_type)
+            if is_comic:
                 payload = append_comic_detail_views(payload, enhanced_path, model_name, build_multimodal_payload)
-            cache_key = build_request_cache_key(model_name, prompt_text, "image", sha256_file(enhanced_path))
+            else:
+                payload = append_photo_detail_views(payload, views, model_name, build_multimodal_payload)
+            cache_key = build_request_cache_key(model_name, prompt_text, "image", fingerprint)
             stream_with_cache(
                 cache_key,
                 lambda: generate_with_retry(client, model_name, payload),
@@ -1015,7 +1032,7 @@ def process_image(client, file_path, output_path, format_type, prompt_text, mode
                 profile_key=profile_key,
             )
         else:
-            cache_key = build_request_cache_key(model_name, prompt_text, "image-upload", sha256_file(enhanced_path))
+            cache_key = build_request_cache_key(model_name, prompt_text, "image-upload", fingerprint)
             def _gemini_image_request():
                 uploaded = client.files.upload(file=enhanced_path)
                 def _cleanup_upload():
@@ -1026,8 +1043,10 @@ def process_image(client, file_path, output_path, format_type, prompt_text, mode
                 try:
                     uploaded = wait_for_gemini_upload_ready(client, uploaded, poll_sec=2.0)
                     contents = [uploaded, prompt_text]
-                    if "COMICS / MANGA / GRAPHIC NOVELS RULES:" in prompt_text:
+                    if is_comic:
                         contents = append_comic_detail_views(contents, enhanced_path, model_name, build_multimodal_payload)
+                    else:
+                        contents = append_photo_detail_views(contents, views, model_name, build_multimodal_payload)
                     response = generate_with_retry(client, model_name, contents)
                 except Exception:
                     _cleanup_upload()
@@ -1043,7 +1062,7 @@ def process_image(client, file_path, output_path, format_type, prompt_text, mode
                 profile_key=profile_key,
             )
     finally:
-        for cleanup_path in (enhanced_path, staged_path):
+        for cleanup_path in dict.fromkeys((enhanced_path, staged_path)):
             if cleanup_path != file_path:
                 try:
                     os.remove(cleanup_path)
@@ -1066,7 +1085,7 @@ def process_rendered_document_cli(client, file_path, output_path, format_type, p
                     f"- This is page {page_index + 1} of {len(doc)} rendered from {os.path.basename(file_path)}.\n"
                     "- Read the visible page image faithfully and preserve meaningful reading order."
                 )
-                process_image(client, temp_png, output_path, format_type, page_prompt, model_name, file_obj, memory_list)
+                process_image(client, temp_png, output_path, format_type, page_prompt, model_name, file_obj, memory_list, include_photo_details=False)
             finally:
                 if os.path.exists(temp_png):
                     os.remove(temp_png)
@@ -1139,12 +1158,15 @@ def generate_with_retry(client, model_name, contents, max_retries=API_MAX_RETRIE
                 raise e
     raise Exception("Max retries exceeded. API is fundamentally unresponsive.")
 
-def build_multimodal_payload(model_name, prompt_text, file_path=None, mime_type="image/png"):
+def build_multimodal_payload(model_name, prompt_text, file_path=None, mime_type="image/png", *, file_bytes=None, mime=None):
     import base64
-    if not file_path:
-        return prompt_text
-    with open(file_path, "rb") as f:
-        b64_data = base64.b64encode(f.read()).decode('utf-8')
+    if file_bytes is None:
+        if not file_path:
+            return prompt_text
+        with open(file_path, "rb") as f:
+            file_bytes = f.read()
+    mime_type = mime or mime_type
+    b64_data = base64.b64encode(file_bytes).decode('utf-8')
     if "claude" in model_name:
         if "pdf" in mime_type:
             return [

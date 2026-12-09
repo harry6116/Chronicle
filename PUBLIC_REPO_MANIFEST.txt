@@ -104,6 +104,7 @@ chronicle_app/services/pdf_auth.py
 chronicle_app/services/pdf_page_boundaries.py
 chronicle_app/services/pdf_processor.py
 chronicle_app/services/pdf_rendering.py
+chronicle_app/services/photo_details.py
 chronicle_app/services/processing_runtime.py
 chronicle_app/services/prompting.py
 chronicle_app/services/provider_credentials.py
@@ -238,6 +239,7 @@ tests/test_pdf_auth.py
 tests/test_pdf_page_boundaries.py
 tests/test_pdf_processor.py
 tests/test_pdf_rendering.py
+tests/test_photo_details.py
 tests/test_processing_runtime.py
 tests/test_prompt_fidelity.py
 tests/test_provider_credentials.py

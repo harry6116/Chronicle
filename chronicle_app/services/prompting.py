@@ -336,6 +336,9 @@ COMPLETENESS CHECK:
             "- Preserve military/technical acronyms exactly; do not normalize.\n"
             "- Rebuild dense casualty rolls into scoped tables.\n"
             "- Preserve war-diary time/location sequencing and operation-log chronology exactly.\n"
+            "- Photographed diary forms: read each ruled row in place. Keep dates, places, times, events and remarks in their visible columns, including sparse rows and ditto marks. Do not fill blank cells by inference or turn an entry into a summary.\n"
+            "- Check faint typing, coloured ink, pencilled changes, small numbers at the edges, signatures, and the last visible row. Read an overlapping slip or dispatch as a separate item. Mark uncertain words locally and identify text hidden by the slip or clipped by the photograph.\n"
+            "- Include covers, appendices, returns, dispatches and visible reference codes in their photographed order. Do not complete a cut-off line or reconstruct an obscured part of a form.\n"
             "- STRIKETHROUGH RECOVERY: If any printed or handwritten text is visibly struck through, including cancelled title choices, dates, ranks, units and single-word corrections, preserve it explicitly as `[Struck through: ...]`. Do not flatten struck text into ordinary spans or plain paragraph text. If the cancelled word is unreadable, use `[Struck through: Unclear Word]` and preserve the neighbouring legible text.\n"
             "- Capture stamp overlays and handwritten marginal updates as separate tagged lines when they overlap body text."
         )

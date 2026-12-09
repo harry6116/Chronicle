@@ -5,7 +5,7 @@ import time
 import wx
 import wx.adv as wxadv
 
-from chronicle_app.config import MODEL_OVERRIDE_CHOICES, TRANSLATION_TARGETS, profile_choices_for_key
+from chronicle_app.config import MODEL_OVERRIDE_CHOICES, PHOTO_PROCESSING_CHOICES, TRANSLATION_TARGETS, profile_choices_for_key
 
 
 class FirstLaunchNoticeDialog(wx.Dialog):
@@ -668,6 +668,19 @@ class PrefsDialog(wx.Dialog):
         )
         vbox.Add(self.mo, flag=wx.LEFT | wx.RIGHT | wx.EXPAND, border=10)
 
+        vbox.Add(wx.StaticText(panel, label="Photo Processing"), flag=wx.LEFT | wx.TOP, border=10)
+        self.photo_processing = wx.Choice(panel, choices=[label for _, label in PHOTO_PROCESSING_CHOICES])
+        self.photo_processing.SetName("Photo Processing")
+        self.photo_processing.SetToolTip(
+            "Automatic looks for small writing and can give Chronicle up to three close-ups with the full photo. "
+            "Preserve colour and original resolution uses the full photo on its own. "
+            "Use standard image processing goes back to the usual way of preparing photos."
+        )
+        photo_modes = [mode for mode, _ in PHOTO_PROCESSING_CHOICES]
+        saved_photo_mode = cfg.get("photo_processing")
+        self.photo_processing.SetSelection(photo_modes.index(saved_photo_mode) if saved_photo_mode in photo_modes else 0)
+        vbox.Add(self.photo_processing, 0, wx.LEFT | wx.RIGHT | wx.EXPAND, 10)
+
         vbox.Add(wx.StaticText(panel, label="Webpage PDF reading mode"), flag=wx.LEFT | wx.TOP, border=10)
         self.webpage_mode = wx.Choice(panel, choices=["Full extraction", "Article only for webpage PDFs"])
         self.webpage_mode.SetName("Webpage PDF Reading Mode")
@@ -764,6 +777,20 @@ class PrefsDialog(wx.Dialog):
         self.cc = wx.Choice(panel, choices=["Skip (Default)", "Overwrite", "Auto-Number"])
         self.cc.SetToolTip("How to handle files with identical names in the output directory.")
         vbox.Add(self.cc, flag=wx.LEFT | wx.RIGHT | wx.EXPAND, border=10)
+
+        save_box = wx.StaticBox(panel, label="Automatic Saves After Extraction")
+        save_sizer = wx.StaticBoxSizer(save_box, wx.VERTICAL)
+        self.chk_save_markdown_receipt = wx.CheckBox(panel, label="Automatically save Markdown extraction receipts")
+        self.chk_save_markdown_receipt.SetName("Automatically save Markdown extraction receipts")
+        self.chk_save_markdown_receipt.SetToolTip("Save a separate .chronicle_receipt.md file beside each reading output.")
+        self.chk_save_markdown_receipt.SetValue(bool(cfg.get("auto_save_markdown_receipt", True)))
+        save_sizer.Add(self.chk_save_markdown_receipt, 0, wx.ALL, 8)
+        self.chk_save_review_documents = wx.CheckBox(panel, label="Automatically save Review Workbench files")
+        self.chk_save_review_documents.SetName("Automatically save Review Workbench files")
+        self.chk_save_review_documents.SetToolTip("Save the accessible HTML review and its JSON receipt beside each reading output.")
+        self.chk_save_review_documents.SetValue(bool(cfg.get("auto_save_review_documents", True)))
+        save_sizer.Add(self.chk_save_review_documents, 0, wx.LEFT | wx.RIGHT | wx.BOTTOM, 8)
+        vbox.Add(save_sizer, 0, wx.LEFT | wx.RIGHT | wx.TOP | wx.EXPAND, 10)
 
         adv_box = wx.StaticBox(panel, label="Advanced (Optional)")
         adv_sizer = wx.StaticBoxSizer(adv_box, wx.VERTICAL)
@@ -905,6 +932,7 @@ class PrefsDialog(wx.Dialog):
                 "doc_profile": selected_profile,
                 "webpage_reading_mode": "article" if self.webpage_mode.GetSelection() == 1 else "full",
                 "model_override": self.model_override_choices[self.mo.GetSelection()][0],
+                "photo_processing": PHOTO_PROCESSING_CHOICES[self.photo_processing.GetSelection()][0],
                 "translate_mode": trev.get(self.ct.GetSelection(), "none"),
                 "translate_target": selected_target,
                 "collision_mode": crev.get(self.cc.GetSelection(), "auto"),
@@ -927,6 +955,8 @@ class PrefsDialog(wx.Dialog):
                 "low_memory_mode": self.chk_low_memory.GetValue(),
                 "memory_telemetry": self.chk_memory_telemetry.GetValue(),
                 "auto_save_processing_log": self.chk_auto_save_log.GetValue(),
+                "auto_save_markdown_receipt": self.chk_save_markdown_receipt.GetValue(),
+                "auto_save_review_documents": self.chk_save_review_documents.GetValue(),
                 "academic_mode": selected_profile == "academic",
             }
         )

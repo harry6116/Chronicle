@@ -151,6 +151,7 @@ def dispatch_processing_for_job(
         if page_progress_cb:
             page_progress_cb(len(indices), len(indices), indices[-1] + 1)
         return {"article_source_pages": article["source_pages"]}
+    photo_processing = job_cfg.get("photo_processing", "auto")
     if is_offline_model(model):
         return process_offline_document(
             client=client,
@@ -162,6 +163,7 @@ def dispatch_processing_for_job(
             file_obj=file_obj,
             memory=memory,
             log_cb=processing_log,
+            photo_processing=photo_processing,
         )
     if ext == '.pdf':
         return process_pdf_fn(
@@ -186,7 +188,7 @@ def dispatch_processing_for_job(
         from chronicle_app.services.page_engine_routing import read_adaptive_page
         def read_image(request_model):
             page_memory = []
-            process_img_fn(client, path, temp_path, fmt, prompt, request_model, None, page_memory, processing_log, pause_cb=pause_cb)
+            process_img_fn(client, path, temp_path, fmt, prompt, request_model, None, page_memory, processing_log, pause_cb=pause_cb, photo_processing=photo_processing)
             return ''.join(str(part) for part in page_memory)
         result = read_adaptive_page(
             read_image, fmt=fmt, log_cb=processing_log, pause_cb=pause_cb,
@@ -202,7 +204,7 @@ def dispatch_processing_for_job(
             memory.append(result.text)
         return {'automatic_argon_pages': [1] if result.model == GEMINI_REASONING_MODEL else [], 'automatic_review_pages': [1] if result.needs_review else []}
     if ext in SUPPORTED_IMAGE_EXTENSIONS:
-        return process_img_fn(client, path, temp_path, fmt, prompt, model, file_obj, memory, processing_log, pause_cb=pause_cb)
+        return process_img_fn(client, path, temp_path, fmt, prompt, model, file_obj, memory, processing_log, pause_cb=pause_cb, photo_processing=photo_processing)
     if ext in RENDERABLE_DOCUMENT_EXTENSIONS:
         return process_rendered_document_fn(
             client, path, temp_path, fmt, prompt, model, file_obj, memory, processing_log,

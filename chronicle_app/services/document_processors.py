@@ -9,6 +9,11 @@ from chronicle_core import build_tabular_html_fragment, parse_csv_rows
 from chronicle_app.services.runtime_policies import wait_for_gemini_upload_ready
 from chronicle_app.services.security import sanitize_log_text
 from chronicle_app.services.comic_images import append_comic_detail_views
+from chronicle_app.services.photo_details import (
+    append_photo_detail_views,
+    build_photo_detail_views,
+    photo_detail_fingerprint,
+)
 
 try:  # pragma: no cover - optional import is environment dependent
     from PIL import Image
@@ -223,6 +228,37 @@ def prepare_image_for_scan(
         except Exception:
             pass
     return staged_path
+
+
+def use_colour_photo_processing(mode, *, is_military):
+    if mode == "colour":
+        return True
+    if mode == "standard":
+        return False
+    return is_military
+
+
+def prepare_colour_photo_for_scan(path):
+    """Keep faint ink, annotations and page edges at the source resolution."""
+    from PIL import ImageOps
+
+    is_jpeg = os.path.splitext(path)[1].lower() in {".jpg", ".jpeg"}
+    suffix = ".jpg" if is_jpeg else ".png"
+    fd, converted_path = tempfile.mkstemp(prefix="chronicle_photo_", suffix=suffix)
+    os.close(fd)
+    try:
+        with Image.open(path) as image:
+            oriented = ImageOps.exif_transpose(image).convert("RGB")
+            # Orientation is now in the pixels. Exclude camera metadata from uploads.
+            oriented.info.clear()
+            if is_jpeg:
+                oriented.save(converted_path, quality=95, subsampling=0)
+            else:
+                oriented.save(converted_path)
+    except Exception:
+        os.remove(converted_path)
+        raise
+    return converted_path
 
 
 def prepare_comic_image_for_scan(path):
@@ -740,18 +776,36 @@ def process_img(
     generate_retry_fn,
     remove_fn=os.remove,
     image_prepare_fn=prepare_image_for_scan,
+    photo_processing="auto",
+    include_photo_details=True,
 ):
     if pause_cb:
         pause_cb()
     staged = image_prepare_fn(path, log_cb=log_cb, remove_fn=remove_fn)
     enhanced = staged
     try:
-        enhanced = prepare_comic_image_for_scan(staged) if "COMICS / MANGA / GRAPHIC NOVELS RULES:" in prompt else enhance_image_fn(staged)
+        is_comic = "COMICS / MANGA / GRAPHIC NOVELS RULES:" in prompt
+        is_military = "MILITARY RULES:" in prompt
+        views = []
+        if include_photo_details and not is_comic and photo_processing not in ("colour", "standard"):
+            views = build_photo_detail_views(staged)
+        mime_type = "image/png"
+        if is_comic:
+            enhanced = prepare_comic_image_for_scan(staged)
+        elif views or use_colour_photo_processing(photo_processing, is_military=is_military):
+            enhanced = prepare_colour_photo_for_scan(staged)
+            if enhanced.endswith(".jpg"):
+                mime_type = "image/jpeg"
+        else:
+            enhanced = enhance_image_fn(staged)
+        fingerprint = photo_detail_fingerprint(sha256_file_fn(enhanced), views)
         if "claude" in model or "gpt" in model:
-            payload = build_payload_fn(model, prompt, enhanced, "image/png")
-            if "COMICS / MANGA / GRAPHIC NOVELS RULES:" in prompt:
+            payload = build_payload_fn(model, prompt, enhanced, mime_type)
+            if is_comic:
                 payload = append_comic_detail_views(payload, enhanced, model, build_payload_fn)
-            key = build_request_cache_key_fn(model, prompt, "image", sha256_file_fn(enhanced))
+            else:
+                payload = append_photo_detail_views(payload, views, model, build_payload_fn)
+            key = build_request_cache_key_fn(model, prompt, "image", fingerprint)
             stream_with_cache_fn(
                 key,
                 lambda: generate_retry_fn(client, model, payload, log_cb=log_cb),
@@ -763,11 +817,11 @@ def process_img(
                 pause_cb=pause_cb,
             )
         else:
-            key = build_request_cache_key_fn(model, prompt, "image-upload", sha256_file_fn(enhanced))
+            key = build_request_cache_key_fn(model, prompt, "image-upload", fingerprint)
 
             def _gemini_img_request():
                 upload_config = {
-                    "mime_type": "image/png",
+                    "mime_type": mime_type,
                     "display_name": os.path.basename(enhanced),
                     "http_options": {"timeout": GEMINI_FILE_UPLOAD_TIMEOUT_MS},
                 }
@@ -793,8 +847,10 @@ def process_img(
                     uploaded = wait_for_gemini_upload_ready(client, uploaded, poll_sec=0.5, max_wait_sec=30.0, log_cb=log_cb)
                     log_cb(f"[Gemini Image] Image {os.path.basename(enhanced)} is ready.")
                     contents = [uploaded, prompt]
-                    if "COMICS / MANGA / GRAPHIC NOVELS RULES:" in prompt:
+                    if is_comic:
                         contents = append_comic_detail_views(contents, enhanced, model, build_payload_fn)
+                    else:
+                        contents = append_photo_detail_views(contents, views, model, build_payload_fn)
                     response = generate_retry_fn(client, model, contents, log_cb=log_cb)
                 except Exception:
                     _cleanup_upload()
@@ -803,7 +859,7 @@ def process_img(
 
             stream_with_cache_fn(key, _gemini_img_request, out, fmt, f_obj, mem, log_cb, pause_cb=pause_cb)
     finally:
-        for cleanup_path in (enhanced, staged):
+        for cleanup_path in dict.fromkeys((enhanced, staged)):
             if cleanup_path != path:
                 try:
                     remove_fn(cleanup_path)
@@ -879,6 +935,7 @@ def process_rendered_document(
                     generate_retry_fn=generate_retry_fn,
                     remove_fn=remove_fn,
                     image_prepare_fn=lambda image_path, **_kwargs: image_path,
+                    include_photo_details=False,
                 )
             finally:
                 try:

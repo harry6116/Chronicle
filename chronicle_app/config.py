@@ -11,6 +11,12 @@ TRANSLATION_TARGETS = [
 
 RTL_LANGUAGE_CODES = {"ar", "fa", "he", "ur", "yi", "ps", "sd", "ug"}
 
+PHOTO_PROCESSING_CHOICES = (
+    ("auto", "Automatic (look for small writing)"),
+    ("colour", "Preserve colour and original resolution"),
+    ("standard", "Use standard image processing"),
+)
+
 PROFILE_CHOICES = [
     ("standard", "Miscellaneous / Mixed Files"),
     ("letters", "Letters / Correspondence"),
